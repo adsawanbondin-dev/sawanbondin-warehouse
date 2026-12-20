@@ -5993,7 +5993,7 @@ function bbRender() {
     return `<div class="card" style="margin-bottom:12px">
       <div style="padding:10px 16px;border-bottom:0.5px solid var(--line);background:var(--s2);display:flex;align-items:center;justify-content:space-between">
         <div>
-          <div style="font-size:13px;font-weight:500">${bbEsc(b.title)}</div>
+          <div style="font-size:13px;font-weight:500;display:flex;align-items:center;gap:6px">${bbEsc(b.title)}<button title="แก้ชื่องาน" onclick="bbRenameBorrow(${b.id})" style="background:none;border:none;cursor:pointer;color:var(--ink4);font-size:12px;padding:0"><i class="ti ti-pencil"></i></button></div>
           <div style="font-size:10px;color:var(--ink4);margin-top:2px">ยืม ${fmt(b.borrow_date)} · กำหนดคืน ${fmt(b.return_due)} · โดย ${bbEsc(b.borrower_name || '—')}</div>
         </div>
         <div style="display:flex;align-items:center;gap:8px">
@@ -6179,6 +6179,17 @@ async function bbUpdateItem(itemId, field, value) {
     if (num === null && (item.qty_in_applied || 0) > 0) { showToast('บวกสต็อกกลับไปแล้ว ล้างยอดนับจริงไม่ได้','err'); return redraw(); }
   }
   if (await bbPersistItem(item, { [field]: num })) redraw();
+}
+
+async function bbRenameBorrow(borrowId) {
+  const b = bbBorrows.find(x => x.id === borrowId);
+  if (!b) return;
+  const v = prompt('แก้ชื่องาน', b.title || '');
+  if (v === null) return;
+  const t = v.trim();
+  if (!t) { showToast('ชื่องานต้องไม่ว่าง','err'); return; }
+  if (t === b.title) return;
+  if (await bbPersistBorrow(b, { title: t })) { showToast('แก้ชื่องานแล้ว'); bbKeepScroll(bbRender); }
 }
 
 async function bbUpdateMeta(borrowId, field, value) {
