@@ -6085,10 +6085,13 @@ async function bbSaveNew() {
   bbRender();
 }
 
+let bbPickList = [];
+let bbPicked = null;
+
 function bbAddItemModal(borrowId, section) {
   const sectionLabel = BB_SECTIONS[section].label;
-  const items = masterDB.filter(m => section==='store' ? m.pg==='teahouse' : m.pg==='finish');
-  const opts = items.map(m=>`<option value="${bbEsc(m.code)}" data-name="${bbEsc(m.name)}">${bbEsc(m.name)}</option>`).join('');
+  bbPickList = masterDB.filter(m => section==='store' ? m.pg==='teahouse' : m.pg==='finish');
+  bbPicked = null;
   const modal = document.createElement('div');
   modal.className = 'modal-wrap show';
   modal.id = 'bb-add-modal';
@@ -6098,12 +6101,11 @@ function bbAddItemModal(borrowId, section) {
       <button class="btn btn-sm" onclick="document.getElementById('bb-add-modal').remove()">ยกเลิก</button>
     </div>
     <div style="display:flex;flex-direction:column;gap:10px">
-      <div>
-        <label style="font-size:10px;color:var(--ink4);display:block;margin-bottom:4px">เลือกรายการ</label>
-        <select class="fi" id="bb-item-sel" style="padding:6px 8px">
-          <option value="">— เลือกรายการ —</option>
-          ${opts}
-        </select>
+      <div style="position:relative">
+        <label style="font-size:10px;color:var(--ink4);display:block;margin-bottom:4px">รายการ (พิมพ์เพื่อค้นหา)</label>
+        <input class="fi" id="bb-item-q" type="text" autocomplete="off" placeholder="พิมพ์ชื่อหรือรหัสสินค้า…"
+               oninput="bbItemSearch()" onfocus="bbItemSearch()">
+        <div id="bb-item-pop" style="display:none;position:absolute;left:0;right:0;top:100%;z-index:50;max-height:220px;overflow-y:auto;background:var(--bg,#fff);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.15);margin-top:2px"></div>
       </div>
       <div>
         <label style="font-size:10px;color:var(--ink4);display:block;margin-bottom:4px">จำนวนที่เบิก</label>
@@ -6116,14 +6118,36 @@ function bbAddItemModal(borrowId, section) {
     </div>
   </div>`;
   document.body.appendChild(modal);
+  setTimeout(() => document.getElementById('bb-item-q')?.focus(), 50);
+}
+
+function bbItemSearch() {
+  const inp = document.getElementById('bb-item-q');
+  const pop = document.getElementById('bb-item-pop');
+  if (!inp || !pop) return;
+  bbPicked = null; // พิมพ์ใหม่ = ต้องเลือกจาก popup อีกครั้ง
+  const q = inp.value.trim().toLowerCase();
+  const hits = bbPickList.filter(m => !q || (m.name||'').toLowerCase().includes(q) || (m.code||'').toLowerCase().includes(q)).slice(0, 40);
+  pop.innerHTML = hits.length
+    ? hits.map(m => `<div onmousedown="event.preventDefault();bbItemPick('${bbEsc(m.code)}')" style="padding:8px 10px;font-size:12px;cursor:pointer;border-bottom:0.5px solid var(--line)">${bbEsc(m.name)}<span style="color:var(--ink4);font-size:10px;margin-left:6px">${bbEsc(m.code)}</span></div>`).join('')
+    : '<div style="padding:10px;font-size:12px;color:var(--ink4)">ไม่พบรายการ</div>';
+  pop.style.display = 'block';
+}
+
+function bbItemPick(code) {
+  const m = bbPickList.find(x => x.code === code);
+  if (!m) return;
+  bbPicked = m;
+  document.getElementById('bb-item-q').value = m.name;
+  document.getElementById('bb-item-pop').style.display = 'none';
+  document.getElementById('bb-item-qty')?.focus();
 }
 
 async function bbAddItem(borrowId, section) {
-  const sel  = document.getElementById('bb-item-sel');
   const qty  = parseFloat(document.getElementById('bb-item-qty')?.value) || 1;
-  const code = sel?.value;
-  const name = sel?.options[sel.selectedIndex]?.dataset.name || '';
-  if (!name || !code) { showToast('กรุณาเลือกรายการ','err'); return; }
+  const code = bbPicked?.code;
+  const name = bbPicked?.name || '';
+  if (!name || !code) { showToast('กรุณาพิมพ์ค้นหาแล้วเลือกรายการจากรายการที่ขึ้น','err'); return; }
   const { error } = await sb.from('booth_borrow_items').insert({
     borrow_id: borrowId, section, item_code: code,
     item_name: name, qty_borrowed: qty, qty_returned: null
