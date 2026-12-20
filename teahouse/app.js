@@ -630,7 +630,7 @@ function getAlertItems(pg, group) {
       if (!g || !g.includes(m.pg)) return false;
     }
     if (m.min <= 0) return false;           // ไม่นับถ้าไม่ได้ตั้ง Min
-    return m.stock < m.min;                  // ต่ำกว่า Min (ไม่รวม stock === min)
+    return m.stock <= m.min;                 // ต่ำกว่าหรือเท่ากับ Min (ตรงกับสถานะ "ต่ำ" และปุ่มแจ้งเตือนในหน้า Master)
   });
 }
 /* ═══════════════════════════════════════════
