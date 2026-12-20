@@ -5928,6 +5928,97 @@ async function bbPickLot(itemId, val) {
   bbKeepScroll(bbRender);
 }
 
+/* ───────────── Checklist: พิมพ์ / คัดลอก ───────────── */
+
+function bbDateTH(d) {
+  return d ? new Date(d).toLocaleDateString('th-TH',{day:'2-digit',month:'short',year:'numeric'}) : '—';
+}
+
+function bbItemLotText(i) {
+  if (bbNeedsLot && i.section === 'product' && bbNeedsLot(i)) {
+    if ((i.out_lots || []).length) return (i.out_lots).map(l => `lot ${l.lot_sw || l.id}`).join(', ');
+    const f = bbFMap[i.item_code];
+    const L = (bbLotsByF[f] || []).find(l => l.id === i.pick_lot_id);
+    return L ? bbLotLabel(L).replace(/ · เหลือ.*/, '') : '';
+  }
+  return '';
+}
+
+function bbChecklistData(borrowId, sec) {
+  const b = bbBorrows.find(x => x.id === borrowId);
+  if (!b) return null;
+  const secs = sec === 'all' ? ['store','product'] : [sec];
+  return { b, groups: secs.map(k => ({ key:k, cfg:BB_SECTIONS[k], by:(b[k + '_borrow_by'] || ''), items:bbItems(b, k) })) };
+}
+
+function bbChecklistText(borrowId, sec) {
+  const d = bbChecklistData(borrowId, sec);
+  if (!d) return '';
+  const { b, groups } = d;
+  let t = `📦 เตรียมของ: ${b.title}\nยืม ${bbDateTH(b.borrow_date)} · กำหนดคืน ${bbDateTH(b.return_due)}\nผู้ยืม: ${b.borrower_name || '—'}\n`;
+  groups.forEach(g => {
+    t += `\n【${g.cfg.label}】${g.cfg.who}${g.by ? ' · ผู้จัด ' + g.by : ''}\n`;
+    if (!g.items.length) t += '(ไม่มีรายการ)\n';
+    g.items.forEach(i => {
+      const lot = bbItemLotText(i);
+      t += `☐ ${i.item_name} × ${i.qty_borrowed ?? 0}${lot ? ' (' + lot + ')' : ''}\n`;
+    });
+  });
+  return t.trim();
+}
+
+async function bbCopyChecklist(borrowId, sec) {
+  const text = bbChecklistText(borrowId, sec);
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (_) {}
+    ta.remove();
+  }
+  showToast('คัดลอกรายการแล้ว นำไปวางส่งให้พนักงานได้เลย');
+}
+
+function bbPrintChecklist(borrowId, sec) {
+  const d = bbChecklistData(borrowId, sec);
+  if (!d) return;
+  const { b, groups } = d;
+  const blocks = groups.map(g => {
+    const rows = g.items.map((i, n) => {
+      const lot = bbItemLotText(i);
+      return `<tr><td class="c">${n + 1}</td><td>${bbEsc(i.item_name)}${lot ? `<div class="s">${bbEsc(lot)}</div>` : ''}</td>
+        <td class="r">${i.qty_borrowed ?? 0}</td><td class="box"></td><td class="box"></td><td class="box"></td></tr>`;
+    }).join('') || '<tr><td colspan="6" class="c">ไม่มีรายการ</td></tr>';
+    return `<h2>${bbEsc(g.cfg.label)} <span class="s">${bbEsc(g.cfg.who)}${g.by ? ' · ผู้จัด ' + bbEsc(g.by) : ''}</span></h2>
+      <table><thead><tr><th style="width:28px">#</th><th>รายการ</th><th style="width:60px">เบิก</th><th style="width:60px">เตรียม ✓</th><th style="width:70px">นับจริง</th><th style="width:60px">คืน ✓</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+      <div class="sign">ผู้จัด: ____________________ &nbsp;&nbsp; ผู้ตรวจ/รับคืน: ____________________ &nbsp;&nbsp; วันที่: ____________</div>`;
+  }).join('');
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Checklist ${bbEsc(b.title)}</title>
+    <style>
+      body{font-family:'Sarabun','Noto Sans Thai',Tahoma,sans-serif;font-size:13px;color:#111;margin:18px}
+      h1{font-size:18px;margin:0 0 4px} h2{font-size:14px;margin:18px 0 6px}
+      .m{font-size:12px;color:#444;margin-bottom:4px} .s{font-size:11px;color:#666;font-weight:400}
+      table{border-collapse:collapse;width:100%} th,td{border:1px solid #444;padding:6px 8px;vertical-align:top}
+      th{background:#eee;font-size:12px} .c{text-align:center} .r{text-align:right} .box{height:26px}
+      .sign{margin-top:14px;font-size:12px} @media print{body{margin:8mm}}
+    </style></head><body>
+    <h1>Checklist เตรียม/ตรวจของ: ${bbEsc(b.title)}</h1>
+    <div class="m">ยืม ${bbDateTH(b.borrow_date)} · กำหนดคืน ${bbDateTH(b.return_due)} · ผู้ยืม ${bbEsc(b.borrower_name || '—')}</div>
+    ${blocks}</body></html>`;
+  const f = document.createElement('iframe');
+  f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(f);
+  f.contentDocument.open(); f.contentDocument.write(html); f.contentDocument.close();
+  setTimeout(() => {
+    f.contentWindow.focus(); f.contentWindow.print();
+    setTimeout(() => f.remove(), 2000);
+  }, 300);
+}
+
 /* ───────────── แจ้งเตือนครบกำหนดคืน ───────────── */
 
 let bbDueTimer = null;
@@ -6081,6 +6172,8 @@ function bbSectionHTML(b, sec) {
       </div>
       <div style="display:flex;align-items:center;gap:8px">
         <span style="font-size:10px;color:var(--ink4)">${items.length} รายการ</span>
+        <button title="พิมพ์ checklist" onclick="bbPrintChecklist(${b.id},'${sec}')" style="background:none;border:0.5px solid var(--line);border-radius:6px;cursor:pointer;color:var(--ink3);font-size:11px;padding:2px 7px"><i class="ti ti-printer"></i> พิมพ์</button>
+        <button title="คัดลอกรายการส่งพนักงาน" onclick="bbCopyChecklist(${b.id},'${sec}')" style="background:none;border:0.5px solid var(--line);border-radius:6px;cursor:pointer;color:var(--ink3);font-size:11px;padding:2px 7px"><i class="ti ti-copy"></i> คัดลอก</button>
         <span style="font-size:9px;padding:2px 8px;border-radius:10px;background:${sc.bg};color:${sc.color};border:0.5px solid ${sc.color}">${sc.label}</span>
       </div>
     </div>
@@ -6138,6 +6231,10 @@ function bbRender() {
         </div>
       </div>
       ${open ? `<div style="padding:12px 16px;display:flex;flex-direction:column;gap:10px">
+        <div style="display:flex;gap:6px;justify-content:flex-end">
+          <button onclick="bbPrintChecklist(${b.id},'all')" class="btn btn-sm"><i class="ti ti-printer"></i> พิมพ์ checklist ทั้งใบ</button>
+          <button onclick="bbCopyChecklist(${b.id},'all')" class="btn btn-sm"><i class="ti ti-copy"></i> คัดลอกทั้งใบ</button>
+        </div>
         ${bbSectionHTML(b, 'store')}
         ${bbSectionHTML(b, 'product')}
       </div>` : ''}
