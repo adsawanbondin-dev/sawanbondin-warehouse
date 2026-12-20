@@ -79,26 +79,31 @@ function buildSheet_(rows, dateStr) {
   });
 
   sh.getRange(1, 1, out.length, 6).setValues(out);
-  sh.getDataRange().setFontFamily('Sarabun').setFontSize(11).setVerticalAlignment('middle');
-  sh.setColumnWidth(1, 40); sh.setColumnWidth(2, 380);
-  [3, 4, 5, 6].forEach(c => sh.setColumnWidth(c, 95));
+  sh.getDataRange().setFontFamily('Sarabun').setFontSize(14).setFontColor('#000000').setVerticalAlignment('middle');
+  sh.setColumnWidth(1, 46); sh.setColumnWidth(2, 400);
+  [3, 4, 5, 6].forEach(c => sh.setColumnWidth(c, 100));
 
   const line = '#d0d0d0', solid = SpreadsheetApp.BorderStyle.SOLID;
   kinds.forEach((k, i) => {
     const r = i + 1, rng = sh.getRange(r, 1, 1, 6);
     if (k === 'title') {
-      rng.merge().setHorizontalAlignment('center').setFontSize(20).setFontWeight('bold');
-      sh.setRowHeight(r, 40);
+      rng.merge().setHorizontalAlignment('center').setFontSize(24).setFontWeight('bold');
+      sh.setRowHeight(r, 48);
     } else if (k === 'group') {
-      rng.merge().setHorizontalAlignment('left');
+      rng.merge().setHorizontalAlignment('left').setFontSize(16).setFontWeight('bold');
+      sh.setRowHeight(r, 30);
     } else if (k === 'head') {
-      rng.setHorizontalAlignment('center').setBorder(true, true, true, true, true, true, line, solid);
+      sh.setRowHeight(r, 28);
+      rng.setHorizontalAlignment('center').setFontWeight('bold').setBackground('#eeeeee').setBorder(true, true, true, true, true, true, line, solid);
     } else if (k.indexOf('row:') === 0) {
+      sh.setRowHeight(r, 28);
       rng.setBorder(true, true, true, true, true, true, line, solid);
       sh.getRange(r, 1).setHorizontalAlignment('center');
       sh.getRange(r, 2).setHorizontalAlignment('left');
       sh.getRange(r, 3, 1, 4).setHorizontalAlignment('center').setNumberFormat('#,##0.##');
-      if (k === 'row:zero') sh.getRange(r, 3).setBackground('#f4cccc');   // คงเหลือ 0 = พื้นแดงอ่อน
+      sh.getRange(r, 3).setFontWeight('bold');
+      sh.getRange(r, 6).setFontWeight('bold');
+      if (k === 'row:zero') sh.getRange(r, 3).setBackground('#f4cccc').setFontColor('#b00000');   // คงเหลือ 0 = พื้นแดงอ่อน ตัวเลขแดงเข้ม
     }
   });
   SpreadsheetApp.flush();
