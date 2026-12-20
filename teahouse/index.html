@@ -875,6 +875,8 @@ function onAssignCatChange() {
 document.addEventListener('click', function(e) {
   const wrap = document.getElementById('alertPanelWrap');
   const bell = e.target.closest('.alert-bell');
+  // คลิกในแผงแล้วแผงวาดใหม่ (ตัวกรอง) ทำให้ element ที่คลิกหลุดจาก DOM → ไม่ถือว่าคลิกนอกแผง
+  if (!e.target.isConnected) return;
   if (wrap && !bell && !wrap.contains(e.target)) {
     wrap.classList.remove('show');
   }
