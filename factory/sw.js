@@ -5,7 +5,7 @@
  * - ข้อมูลจริง (Supabase API) ยังต้องใช้อินเทอร์เน็ตอยู่
  */
 
-const CACHE_NAME   = 'swbd-wms-v4';
+const CACHE_NAME   = 'swbd-wms-v5';
 const CACHE_ASSETS = [
   './',
   './index.html',
