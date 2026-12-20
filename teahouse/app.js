@@ -6248,10 +6248,12 @@ function bbSectionHTML(b, sec) {
         <span style="font-size:9px;padding:2px 8px;border-radius:10px;background:${sc.bg};color:${sc.color};border:0.5px solid ${sc.color}">${sc.label}</span>
       </div>
     </div>
+    <div style="overflow-x:auto"><div style="min-width:430px">
     <div style="display:grid;${grid};padding:5px 12px;font-size:10px;color:var(--ink4);border-bottom:0.5px solid var(--line)">
       <span>รายการ</span><span style="text-align:right">เบิก</span><span style="text-align:right">คืน</span><span style="text-align:right;color:var(--ink2)">นับจริง</span><span style="text-align:right">ส่วนต่าง</span><span></span>
     </div>
     ${rows}
+    </div></div>
     <div style="padding:8px 12px;border-top:0.5px solid var(--line);background:var(--s2);display:flex;flex-direction:column;gap:6px">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         ${canAdd ? `<button onclick="bbAddItemModal(${b.id},'${sec}')" style="font-size:11px;padding:4px 10px;border-radius:7px;border:0.5px dashed var(--line);background:transparent;color:var(--ink3);cursor:pointer">+ เพิ่มรายการ</button>` : ''}
