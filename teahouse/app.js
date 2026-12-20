@@ -5820,6 +5820,10 @@ function dscCopy() {
 let bbBorrows  = [];
 let bbShowForm = false;
 let bbSchemaOk = true;
+let bbOpen = new Set();      // id ใบยืมที่กางอยู่
+let bbFMap = {};             // TH code -> Factory code
+let bbLotsByF = {};          // Factory code -> [lots]
+let bbInit = false;
 
 const BB_SECTIONS = {
   store:   { label:'อุปกรณ์สโตว์',                          who:'เจ้าหน้าที่ Tea House', target:'คลัง Tea House', borrowLbl:'เบิก' },
@@ -5883,6 +5887,47 @@ async function bbLoadBorrows() {
   bbBorrows = data || [];
   const probe = await sb.from('booth_borrows').select('store_status').limit(1);
   bbSchemaOk = !probe.error;
+  if (!bbInit) { bbInit = true; if (bbBorrows[0]) bbOpen.add(bbBorrows[0].id); }
+  await bbLoadLotInfo();
+}
+
+function bbNeedsLot(item) {
+  const m = masterDB.find(x => x.code === item.item_code);
+  return !!(m && m.pg === 'finish' && itemHasLot(m));
+}
+
+async function bbLoadLotInfo() {
+  try {
+    const items = bbBorrows.flatMap(b => bbItems(b, 'product')).filter(bbNeedsLot);
+    if (!items.length) return;
+    const map = await bbFactoryMap(items);
+    Object.assign(bbFMap, map);
+    const codes = [...new Set(Object.values(map))];
+    if (!codes.length) return;
+    const { data } = await sbFactory.from('lots').select('id,item_code,lot_sw,stock')
+      .in('item_code', codes).gt('stock', 0).order('lot_sw', { ascending:true }).order('id', { ascending:true });
+    bbLotsByF = {};
+    (data || []).forEach(l => (bbLotsByF[l.item_code] = bbLotsByF[l.item_code] || []).push(l));
+  } catch (e) { console.warn('bbLoadLotInfo', e); }
+}
+
+function bbLotLabel(l) {
+  const d = l.lot_sw ? new Date(l.lot_sw).toLocaleDateString('th-TH',{day:'2-digit',month:'short',year:'2-digit'}) : ('#' + l.id);
+  return `lot ${d} · เหลือ ${parseFloat(l.stock) || 0}`;
+}
+
+async function bbPickLot(itemId, val) {
+  const item = bbBorrows.flatMap(b => b.booth_borrow_items || []).find(i => i.id === itemId);
+  if (!item) return;
+  if ((item.qty_out_applied || 0) > 0) { showToast('เบิกไปแล้ว เปลี่ยน lot ไม่ได้','err'); return bbKeepScroll(bbRender); }
+  const ok = await bbPersistItem(item, { pick_lot_id: val ? parseInt(val, 10) : null });
+  if (!ok) item.pick_lot_id = null;
+  bbKeepScroll(bbRender);
+}
+
+function bbToggle(id) {
+  if (bbOpen.has(id)) bbOpen.delete(id); else bbOpen.add(id);
+  bbKeepScroll(bbRender);
 }
 
 async function renderBoothBorrowPage() {
@@ -5913,7 +5958,26 @@ function bbSectionHTML(b, sec) {
     const diff       = (counted === null || counted === undefined) ? null : ((i.qty_borrowed || 0) - counted);
     const diffTxt    = diff === null ? '—' : diff;
     const diffColor  = diff === null ? 'var(--ink4)' : (diff > 0 ? 'var(--red)' : '#2d4a0f');
-    return `<div style="display:grid;${grid};padding:8px 12px;border-bottom:0.5px solid var(--line);align-items:center;gap:4px">
+    let lotRow = '';
+    if (sec === 'product' && bbNeedsLot(i)) {
+      const fcode = bbFMap[i.item_code];
+      if (out) {
+        const used = (i.out_lots || []).map(l => `lot ${l.lot_sw || l.id} (${l.qty})`).join(', ');
+        lotRow = `<div style="padding:0 12px 8px;font-size:10px;color:var(--ink4)">หักจาก ${bbEsc(used || '—')}</div>`;
+      } else if (!fcode) {
+        lotRow = `<div style="padding:0 12px 8px;font-size:10px;color:var(--red)">ยังไม่ผูกรหัสกับคลัง Factory จึงเลือก lot ไม่ได้</div>`;
+      } else {
+        const lots = bbLotsByF[fcode] || [];
+        const missing = !i.pick_lot_id || !lots.some(l => l.id === i.pick_lot_id);
+        const opts = lots.map(l => `<option value="${l.id}" ${l.id === i.pick_lot_id ? 'selected' : ''}>${bbEsc(bbLotLabel(l))}</option>`).join('');
+        lotRow = `<div style="padding:0 12px 8px;display:flex;align-items:center;gap:6px">
+          <span style="font-size:10px;color:${missing ? 'var(--red)' : 'var(--ink4)'};white-space:nowrap">Lot ที่เบิก${missing ? ' *' : ''}</span>
+          <select class="fi" ${locked ? 'disabled' : ''} onchange="bbPickLot(${i.id},this.value)" style="padding:3px 6px;font-size:11px;flex:1;${missing ? 'border-color:var(--red)' : ''}">
+            <option value="">— เลือก lot —</option>${opts}
+          </select></div>`;
+      }
+    }
+    return `<div style="border-bottom:0.5px solid var(--line)"><div style="display:grid;${grid};padding:8px 12px;align-items:center;gap:4px">
       <div style="font-size:12px;font-weight:500">${bbEsc(i.item_name)}</div>
       <input type="number" min="0" value="${i.qty_borrowed ?? 0}" ${editBorrow ? '' : 'readonly'}
         style="${inp}background:${editBorrow ? 'var(--surface)' : 'var(--s2)'}"
@@ -5928,7 +5992,7 @@ function bbSectionHTML(b, sec) {
       ${(!locked && !out)
         ? `<button onclick="bbDeleteItem(${i.id})" style="background:none;border:none;cursor:pointer;color:var(--ink4);font-size:13px">✕</button>`
         : '<span></span>'}
-    </div>`;
+    </div>${lotRow}</div>`;
   }).join('') || '<div style="padding:12px;text-align:center;font-size:11px;color:var(--ink4)">ยังไม่มีรายการ</div>';
 
   const borrowBy = b[sec + '_borrow_by'] || '';
@@ -5990,21 +6054,27 @@ function bbRender() {
     const sc = BB_STATUS[o] || { label:{active:'กำลังยืม',returned:'คืนครบแล้ว',partial:'คืนบางส่วน'}[o] || o, color:'#7a5900', bg:'#fff8e8' };
     const lbl = {active:'กำลังยืม',returned:'คืนครบแล้ว',partial:'คืนบางส่วน',diff:'ปิดยอด (มีส่วนต่าง)'}[o] || sc.label;
     const canDelete = !['store','product'].some(s => ['active','partial'].includes(bbSecStatus(b,s)));
+    const open = bbOpen.has(b.id);
+    const secLbl = s => (BB_STATUS[bbSecStatus(b, s)] || BB_STATUS.legacy).label;
     return `<div class="card" style="margin-bottom:12px">
-      <div style="padding:10px 16px;border-bottom:0.5px solid var(--line);background:var(--s2);display:flex;align-items:center;justify-content:space-between">
-        <div>
-          <div style="font-size:13px;font-weight:500;display:flex;align-items:center;gap:6px">${bbEsc(b.title)}<button title="แก้ชื่องาน" onclick="bbRenameBorrow(${b.id})" style="background:none;border:none;cursor:pointer;color:var(--ink4);font-size:12px;padding:0"><i class="ti ti-pencil"></i></button></div>
+      <div onclick="bbToggle(${b.id})" style="cursor:pointer;padding:10px 16px;${open ? 'border-bottom:0.5px solid var(--line);' : ''}background:var(--s2);display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div style="display:flex;align-items:flex-start;gap:8px;min-width:0">
+          <i class="ti ti-chevron-${open ? 'down' : 'right'}" style="margin-top:2px;color:var(--ink4)"></i>
+          <div>
+          <div style="font-size:13px;font-weight:500;display:flex;align-items:center;gap:6px">${bbEsc(b.title)}<button title="แก้ชื่องาน" onclick="event.stopPropagation();bbRenameBorrow(${b.id})" style="background:none;border:none;cursor:pointer;color:var(--ink4);font-size:12px;padding:0"><i class="ti ti-pencil"></i></button></div>
           <div style="font-size:10px;color:var(--ink4);margin-top:2px">ยืม ${fmt(b.borrow_date)} · กำหนดคืน ${fmt(b.return_due)} · โดย ${bbEsc(b.borrower_name || '—')}</div>
+          ${open ? '' : `<div style="font-size:10px;color:var(--ink3);margin-top:3px">อุปกรณ์สโตว์: ${secLbl('store')} (${bbItems(b,'store').length}) · สินค้า: ${secLbl('product')} (${bbItems(b,'product').length})</div>`}
+          </div>
         </div>
         <div style="display:flex;align-items:center;gap:8px">
           <span style="font-size:9px;padding:2px 8px;border-radius:10px;background:${sc.bg};color:${sc.color};border:0.5px solid ${sc.color}">${lbl}</span>
-          ${canDelete ? `<button onclick="bbDelete(${b.id})" style="background:none;border:none;cursor:pointer;color:var(--ink4);font-size:12px"><i class="ti ti-trash"></i></button>` : ''}
+          ${canDelete ? `<button onclick="event.stopPropagation();bbDelete(${b.id})" style="background:none;border:none;cursor:pointer;color:var(--ink4);font-size:12px"><i class="ti ti-trash"></i></button>` : ''}
         </div>
       </div>
-      <div style="padding:12px 16px;display:flex;flex-direction:column;gap:10px">
+      ${open ? `<div style="padding:12px 16px;display:flex;flex-direction:column;gap:10px">
         ${bbSectionHTML(b, 'store')}
         ${bbSectionHTML(b, 'product')}
-      </div>
+      </div>` : ''}
     </div>`;
   }).join('') || `<div style="padding:40px;text-align:center;color:var(--ink4)"><i class="ti ti-arrows-exchange" style="font-size:32px;display:block;margin-bottom:8px;opacity:.3"></i>ยังไม่มีรายการยืม</div>`;
 
@@ -6073,13 +6143,14 @@ async function bbSaveNew() {
   const due      = document.getElementById('bb-due')?.value;
   const borrower = document.getElementById('bb-borrower')?.value.trim();
   if (!title) { showToast('กรุณาใส่ชื่องาน','err'); return; }
-  const { error } = await sb.from('booth_borrows').insert({
+  const { data: created, error } = await sb.from('booth_borrows').insert({
     title, borrow_date: date||null, return_due: due||null,
     borrower_name: borrower||null, status:'active',
     store_status:'draft', product_status:'draft'
-  });
+  }).select('id').single();
   if (error) { showToast('สร้างไม่สำเร็จ: ' + error.message,'err'); return; }
   showToast(`สร้างรายการ "${title}" แล้ว`);
+  if (created?.id) bbOpen.add(created.id);
   bbShowForm = false;
   await bbLoadBorrows();
   bbRender();
@@ -6296,19 +6367,34 @@ async function bbConfirmBorrow(borrowId, section) {
       alert('ยังไม่ได้ผูกรหัสกับคลัง Factory (item_factory_map):\n' + unmapped.map(i => `• ${i.item_name} (${i.item_code})`).join('\n') + '\n\nกรุณาให้ผู้ดูแลเพิ่ม mapping ก่อน');
       return;
     }
+    const noLot = items.filter(i => bbNeedsLot(i) && !i.pick_lot_id);
+    if (noLot.length) {
+      alert('ต้องเลือก lot ที่เบิกก่อนกดยืนยัน:\n' + noLot.map(i => `• ${i.item_name}`).join('\n'));
+      return;
+    }
     const lines = [];
     for (const item of items) {
       const fcode = map[item.item_code];
       let need = (item.qty_borrowed || 0) - (item.qty_out_applied || 0);
-      const { data: lots } = await sbFactory.from('lots').select('id,lot_sw,stock')
-        .eq('item_code', fcode).gt('stock', 0).order('lot_sw', { ascending:true }).order('id', { ascending:true });
+      let lots;
+      if (bbNeedsLot(item)) {
+        // หักจาก lot ที่กำหนดเท่านั้น
+        const r = await sbFactory.from('lots').select('id,lot_sw,stock,item_code').eq('id', item.pick_lot_id).single();
+        const L = r.data;
+        if (!L || L.item_code !== fcode) { alert(`ไม่พบ lot ที่เลือกของ ${item.item_name} กรุณาเลือกใหม่`); return; }
+        lots = [L];
+      } else {
+        const r = await sbFactory.from('lots').select('id,lot_sw,stock')
+          .eq('item_code', fcode).gt('stock', 0).order('lot_sw', { ascending:true }).order('id', { ascending:true });
+        lots = r.data;
+      }
       const allocs = [];
       for (const lot of (lots || [])) {
         if (need <= 0) break;
         const q = Math.min(parseFloat(lot.stock) || 0, need);
         if (q > 0) { allocs.push({ lot, qty:q }); need -= q; }
       }
-      if (need > 0) { alert(`สต็อก Factory ไม่พอ: ${item.item_name} (${fcode}) ขาดอีก ${need}`); return; }
+      if (need > 0) { alert(`สต็อก Factory ไม่พอ${bbNeedsLot(item) ? ' ใน lot ที่เลือก' : ''}: ${item.item_name} (${fcode}) ขาดอีก ${need}`); return; }
       plan.push({ item, fcode, allocs });
       lines.push(`• ${item.item_name}  (${fcode})\n    ` + allocs.map(a => `lot ${a.lot.lot_sw || a.lot.id} −${a.qty}`).join(', '));
     }
