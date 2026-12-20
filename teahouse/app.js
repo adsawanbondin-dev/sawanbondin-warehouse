@@ -899,11 +899,12 @@ async function deleteTx(id, pg) {
 
 function checkAlerts() {
   const alerts = getAlertItems(null);
+  const total  = alerts.length + (typeof bbDueCache !== 'undefined' ? bbDueCache.length : 0);
   // อัปเดต dot และ count
   const dot = document.getElementById('alertDot');
-  if (dot) dot.style.display = alerts.length ? 'block' : 'none';
+  if (dot) dot.style.display = total ? 'block' : 'none';
   const cnt = document.getElementById('alertCount');
-  if (cnt) { cnt.textContent = alerts.length||''; cnt.style.display = alerts.length?'flex':'none'; }
+  if (cnt) { cnt.textContent = total||''; cnt.style.display = total?'flex':'none'; }
   // อัปเดต alert bar ถ้ามี
   const bar = document.getElementById('alertBar');
   if (bar) {
@@ -919,11 +920,18 @@ function checkAlerts() {
   }
 }
 
+// เรียงตามความเร่งด่วน: หมดก่อน แล้วตามสัดส่วน stock/min จากน้อยไปมาก
+function alertSort(list) {
+  const ratio = m => m.stock <= 0 ? -1 : (m.min > 0 ? m.stock / m.min : 1);
+  return list.slice().sort((a, b) => ratio(a) - ratio(b) || String(a.name).localeCompare(String(b.name), 'th'));
+}
+
 function renderAlertList(alerts) {
   if (!alerts.length) {
     return '<div style="padding:16px;text-align:center;font-size:12px;color:var(--ink3)"><i class="ti ti-check" style="font-size:20px;display:block;margin-bottom:8px;opacity:.5"></i>ไม่มีรายการ</div>';
   }
-  return alerts.map(m => {
+  const sorted = alertSort(alerts);
+  return sorted.map(m => {
     const cfg = WAREHOUSE_CONFIG[m.pg];
     const pct = m.max > 0 ? Math.min(100, Math.round(m.stock/m.max*100)) : 0;
     const cls = m.stock <= 0 ? 'fill-out' : 'fill-low';
@@ -938,7 +946,7 @@ function renderAlertList(alerts) {
     return `<div style="padding:9px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;cursor:pointer" onclick="document.getElementById('alertPanelWrap').classList.remove('show');switchPage('${m.pg}')">
       <div style="flex:1;min-width:0">
         <div style="font-size:12px;font-weight:500;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${m.name}</div>
-        <div style="font-size:10px;color:var(--ink3);margin-top:1px">${cfg?.label||m.pg} · Min ${m.min}</div>
+        <div style="font-size:10px;color:var(--ink3);margin-top:1px">${cfg?.label||m.pg} · Min ${m.min}${m.max > m.stock ? ` · ควรเติม ~${Math.round((m.max - m.stock)*100)/100}${m.unit ? ' ' + m.unit : ''}` : ''}</div>
         ${supplierLine}
         <div class="stock-bar" style="width:100%;margin-top:4px"><div class="stock-bar-fill ${cls}" style="width:${pct}%"></div></div>
       </div>
@@ -965,15 +973,56 @@ function openAlertPanel(tab) {
   if (!panel) return;
 
   if (ALERT_GROUPS) {
-    // โหมดแบ่งกลุ่ม (เช่น Tea House: สั่งซื้อ / เบิก)
-    window._alertTab = tab || window._alertTab || Object.keys(ALERT_GROUPS)[0];
-    const tabLabels = { purchase:'สั่งซื้อ', withdraw:'เบิก' };
-    const tabsHtml = Object.keys(ALERT_GROUPS).map(g => {
-      const active = g === window._alertTab;
-      return `<div onclick="openAlertPanel('${g}')" style="flex:1;text-align:center;padding:7px 0;font-size:11px;font-weight:500;cursor:pointer;border-bottom:2px solid ${active?'var(--ink)':'transparent'};color:${active?'var(--ink)':'var(--ink3)'}">${tabLabels[g]||g}</div>`;
+    // โหมดรวมทุกเรื่อง (Tea House): สต็อกต่ำทุกคลัง + ใบยืม Booth ครบกำหนด เรียงตามความเร่งด่วน
+    const valid = ['all','purchase','withdraw','booth','other'];
+    window._alertTab = valid.includes(tab) ? tab : (valid.includes(window._alertTab) ? window._alertTab : 'all');
+    const cur = window._alertTab;
+    const grouped = new Set(Object.values(ALERT_GROUPS).flat());
+    const stock = getAlertItems(null);
+    const inTab = {
+      purchase: stock.filter(m => (ALERT_GROUPS.purchase || []).includes(m.pg)),
+      withdraw: stock.filter(m => (ALERT_GROUPS.withdraw || []).includes(m.pg)),
+      other:    stock.filter(m => !grouped.has(m.pg)),
+    };
+    const due = typeof bbDueCache !== 'undefined' ? bbDueCache : [];
+    const chips = [
+      ['all','ทั้งหมด', stock.length + due.length],
+      ['booth','ยืม-คืน', due.length],
+      ['purchase','สั่งซื้อ', inTab.purchase.length],
+      ['withdraw','เบิก', inTab.withdraw.length],
+      ['other','คลังอื่น', inTab.other.length],
+    ].filter(c => c[0] === 'all' || c[2] > 0 || c[0] === cur);
+    const chipsHtml = `<div style="display:flex;gap:5px;flex-wrap:wrap;padding:8px 10px;border-bottom:1px solid var(--line)">` + chips.map(([k, label, n]) => {
+      const on = k === cur;
+      return `<span onclick="openAlertPanel('${k}')" style="cursor:pointer;font-size:10px;padding:3px 9px;border-radius:12px;border:0.5px solid ${on?'var(--ink)':'var(--line)'};background:${on?'var(--ink)':'transparent'};color:${on?'#fff':'var(--ink3)'}">${label} ${n}</span>`;
+    }).join('') + `</div>`;
+
+    const todayStr = bbTodayStr();
+    const dueHtml = due.map(b => {
+      const n = Math.round((new Date(todayStr) - new Date(b.return_due)) / 86400000);
+      const tag = n > 0 ? `<span style="color:var(--red);font-weight:600">เกินกำหนด ${n} วัน</span>` : `<span style="color:#7a5900;font-weight:600">ครบกำหนดวันนี้</span>`;
+      const secs = [['active','partial'].includes(b.store_status) ? 'อุปกรณ์สโตว์' : '', ['active','partial'].includes(b.product_status) ? 'สินค้า' : ''].filter(Boolean).join(' + ');
+      return `<div style="padding:9px 14px;border-bottom:1px solid var(--line);cursor:pointer" onclick="bbDueOpen(${b.id})">
+        <div style="font-size:12px;font-weight:500;color:var(--ink)">${bbEsc(b.title)}</div>
+        <div style="font-size:10px;color:var(--ink3);margin-top:2px">${tag} · ผู้ยืม ${bbEsc(b.borrower_name || '—')} · รอคืน: ${secs}</div>
+      </div>`;
     }).join('');
-    const alerts = getAlertItems(null, window._alertTab);
-    panel.innerHTML = `<div style="display:flex;border-bottom:1px solid var(--line)">${tabsHtml}</div><div>${renderAlertList(alerts)}</div>`;
+    const head = (t, n) => `<div style="padding:6px 14px;font-size:10px;font-weight:600;color:var(--ink3);background:var(--s2);border-bottom:1px solid var(--line)">${t} (${n})</div>`;
+
+    let body = '';
+    if (cur === 'booth') {
+      body = due.length ? dueHtml : renderAlertList([]);
+    } else if (cur === 'all') {
+      const out = alertSort(stock).filter(m => m.stock <= 0);
+      const low = alertSort(stock).filter(m => m.stock > 0);
+      if (due.length) body += head('ยืม-คืน ครบกำหนด', due.length) + dueHtml;
+      if (out.length) body += head('หมดแล้ว', out.length) + renderAlertList(out);
+      if (low.length) body += head('ใกล้หมด / ต่ำกว่า Min', low.length) + renderAlertList(low);
+      if (!body) body = renderAlertList([]);
+    } else {
+      body = renderAlertList(inTab[cur] || []);
+    }
+    panel.innerHTML = chipsHtml + `<div>${body}</div>`;
   } else {
     // โหมดเดิม — แจ้งเตือนรวมทุกคลัง
     const alerts = getAlertItems(null);
@@ -6028,18 +6077,26 @@ function bbTodayStr() {
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
 
-async function bbCheckDue() {
+let bbDueCache = [];   // ใบยืมที่ครบกำหนด/เกินกำหนดและยังไม่ได้คืน (ใช้กับกระดิ่งด้วย)
+
+async function bbFetchDue() {
   try {
-    if (!currentUser || document.getElementById('bb-due-modal')) return;
+    if (!currentUser) return bbDueCache;
     const today = bbTodayStr();
     const { data, error } = await sb.from('booth_borrows')
       .select('id,title,return_due,borrower_name,store_status,product_status')
       .lte('return_due', today).order('return_due', { ascending:true });
-    if (error || !data) return;
-    const pending = data.filter(b => ['active','partial'].includes(b.store_status) || ['active','partial'].includes(b.product_status));
-    if (!pending.length) return;
-    bbShowDuePopup(pending, today);
-  } catch (e) { console.warn('bbCheckDue', e); }
+    if (error || !data) return bbDueCache;
+    bbDueCache = data.filter(b => ['active','partial'].includes(b.store_status) || ['active','partial'].includes(b.product_status));
+  } catch (e) { console.warn('bbFetchDue', e); }
+  return bbDueCache;
+}
+
+async function bbCheckDue() {
+  if (document.getElementById('bb-due-modal')) return;
+  const pending = await bbFetchDue();
+  checkAlerts();
+  if (pending.length) bbShowDuePopup(pending, bbTodayStr());
 }
 
 function bbShowDuePopup(list, today) {
@@ -6073,6 +6130,7 @@ function bbShowDuePopup(list, today) {
 
 function bbDueOpen(id) {
   document.getElementById('bb-due-modal')?.remove();
+  document.getElementById('alertPanelWrap')?.classList.remove('show');
   bbOpen.add(id);
   switchPage('booth-borrow');
 }
