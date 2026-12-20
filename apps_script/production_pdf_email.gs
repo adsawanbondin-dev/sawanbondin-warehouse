@@ -48,45 +48,57 @@ function fetchList_() {
   return JSON.parse(res.getContentText());
 }
 
+const MONTHS_EN = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+
+function longDate_() {
+  const d = new Date();
+  const day = Utilities.formatDate(d, CONFIG.TIMEZONE, 'dd');
+  const mon = parseInt(Utilities.formatDate(d, CONFIG.TIMEZONE, 'M'), 10);
+  const yr  = Utilities.formatDate(d, CONFIG.TIMEZONE, 'yyyy');
+  return day + ' ' + MONTHS_EN[mon - 1] + ' ' + yr;
+}
+
 function buildSheet_(rows, dateStr) {
   const ss = SpreadsheetApp.create('รายการแจ้งผลิต ' + dateStr);
   const sh = ss.getSheets()[0];
   sh.setName('แจ้งผลิต');
-  const nout = rows.filter(r => r.stock <= 0).length;
 
-  const out = [];       // ค่าทั้งหมดที่จะเขียน (6 คอลัมน์)
-  const fmt = [];       // { row, type }
-  const push = (arr, type) => { out.push(arr.concat(Array(6 - arr.length).fill(''))); fmt.push(type || ''); };
+  const out = [];   // ค่าที่จะเขียน (6 คอลัมน์)
+  const kinds = []; // ชนิดของแต่ละแถว: title / blank / group / head / row
+  const push = (arr, kind) => { out.push(arr.concat(Array(6 - arr.length).fill(''))); kinds.push(kind); };
 
-  push(['รายการแจ้งผลิต ' + dateStr], 'title');
-  push([rows.length + ' รายการ · หมดสต็อก ' + nout + ' รายการ'], 'sub');
-  push([]);
+  push(['รายการแจ้งผลิต ' + longDate_()], 'title');
+  push([], 'blank');
   ['raw', 'matcha', 'finish'].forEach(pg => {
     const items = rows.filter(r => r.pg === pg);
     if (!items.length) return;
-    push([GROUP_LABELS[pg] + '  (' + items.length + ' รายการ)'], 'group');
+    push([GROUP_LABELS[pg]], 'group');
     push(['#', 'รายการ', 'คงเหลือ', 'Min', 'Max', 'ต้องผลิต'], 'head');
-    items.forEach((r, i) => push([i + 1, r.name, r.stock, r.min, r.max, r.need], r.stock <= 0 ? 'out' : 'row'));
-    push([]);
+    items.forEach((r, i) => push([i + 1, r.name, r.stock, r.min, r.max, r.need], 'row:' + (r.stock <= 0 ? 'zero' : 'ok')));
+    push([], 'blank');
   });
 
   sh.getRange(1, 1, out.length, 6).setValues(out);
   sh.getDataRange().setFontFamily('Sarabun').setFontSize(11).setVerticalAlignment('middle');
-  sh.setColumnWidth(1, 36); sh.setColumnWidth(2, 330);
-  [3, 4, 5, 6].forEach(c => sh.setColumnWidth(c, 78));
+  sh.setColumnWidth(1, 40); sh.setColumnWidth(2, 380);
+  [3, 4, 5, 6].forEach(c => sh.setColumnWidth(c, 95));
 
-  fmt.forEach((t, i) => {
+  const line = '#d0d0d0', solid = SpreadsheetApp.BorderStyle.SOLID;
+  kinds.forEach((k, i) => {
     const r = i + 1, rng = sh.getRange(r, 1, 1, 6);
-    if (t === 'title') { sh.getRange(r, 1).setFontSize(16).setFontWeight('bold'); }
-    if (t === 'sub')   { sh.getRange(r, 1).setFontColor('#666666'); }
-    if (t === 'group') { rng.merge().setBackground('#e8efe8').setFontWeight('bold'); }
-    if (t === 'head')  { rng.setBackground('#f1f1f1').setFontWeight('bold').setBorder(true, true, true, true, true, true, '#999999', SpreadsheetApp.BorderStyle.SOLID); sh.getRange(r, 3, 1, 4).setHorizontalAlignment('right'); }
-    if (t === 'row' || t === 'out') {
-      rng.setBorder(true, true, true, true, true, true, '#cccccc', SpreadsheetApp.BorderStyle.SOLID);
+    if (k === 'title') {
+      rng.merge().setHorizontalAlignment('center').setFontSize(20).setFontWeight('bold');
+      sh.setRowHeight(r, 40);
+    } else if (k === 'group') {
+      rng.merge().setHorizontalAlignment('left');
+    } else if (k === 'head') {
+      rng.setHorizontalAlignment('center').setBorder(true, true, true, true, true, true, line, solid);
+    } else if (k.indexOf('row:') === 0) {
+      rng.setBorder(true, true, true, true, true, true, line, solid);
       sh.getRange(r, 1).setHorizontalAlignment('center');
-      sh.getRange(r, 3, 1, 4).setHorizontalAlignment('right').setNumberFormat('#,##0.##');
-      sh.getRange(r, 6).setFontWeight('bold');
-      if (t === 'out') sh.getRange(r, 3).setFontColor('#c0392b').setFontWeight('bold');
+      sh.getRange(r, 2).setHorizontalAlignment('left');
+      sh.getRange(r, 3, 1, 4).setHorizontalAlignment('center').setNumberFormat('#,##0.##');
+      if (k === 'row:zero') sh.getRange(r, 3).setBackground('#f4cccc');   // คงเหลือ 0 = พื้นแดงอ่อน
     }
   });
   SpreadsheetApp.flush();
@@ -113,15 +125,7 @@ function getFolder_() {
 }
 
 function lineText_(rows, dateStr, link) {
-  const nout = rows.filter(r => r.stock <= 0).length;
-  let t = '📋 รายการแจ้งผลิต ' + dateStr + '\n' + rows.length + ' รายการ · หมดสต็อก ' + nout + ' รายการ';
-  const outs = rows.filter(r => r.stock <= 0).slice(0, CONFIG.LINE_TOP_OUT);
-  if (outs.length) {
-    t += '\n\nหมดสต็อก:' + outs.map(r => '\n• ' + r.name + ' → ผลิต ' + r.need).join('');
-    if (nout > outs.length) t += '\n…และอีก ' + (nout - outs.length) + ' รายการ';
-  }
-  t += '\n\n📄 ดูรายการทั้งหมด (PDF):\n' + link;
-  return t;
+  return 'รายการแจ้งผลิต วันที่ ' + dateStr + '\n' + link;
 }
 
 function sendLine_(text) {
