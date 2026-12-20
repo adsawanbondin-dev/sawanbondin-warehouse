@@ -2,6 +2,7 @@
 -- รายการแจ้งผลิต → ให้ Google Apps Script ดึงไปทำ PDF/ส่งอีเมลอัตโนมัติ
 -- รันใน Supabase ของ FACTORY (SQL Editor) ครั้งเดียว (รันซ้ำได้)
 --
+-- เรียงรายการตามลำดับ seq เดียวกับหน้าในแอป
 -- เกณฑ์เดียวกับหน้า "รายการแจ้งผลิต": คลัง raw / matcha / finish,
 -- ใช้งานอยู่, ตั้ง Min > 0, stock <= Min, ต้องผลิต = Max - stock
 --
@@ -44,8 +45,8 @@ begin
              'need',  greatest(0, coalesce(max_stock,0) - coalesce(stock,0))
            ) order by
              case pg when 'raw' then 1 when 'matcha' then 2 else 3 end,
-             (case when coalesce(stock,0) <= 0 then -1 else stock / min_stock end),
-             name)
+             coalesce(seq, 0),      -- ลำดับเดียวกับในระบบ (หมวด/ประเภทเรียงต่อกัน)
+             code)
     from items
     where is_active = true
       and pg in ('raw','matcha','finish')
