@@ -920,7 +920,7 @@ function checkAlerts() {
   }
 }
 
-// กดรายการในกระดิ่ง → ไปหน้า Master กรองคลังนั้นและค้นหาด้วยรหัสสินค้า
+// กดรายการในกระดิ่ง → ไปหน้า Master กรองคลังนั้นและค้นหาด้วยชื่อสินค้า
 // (หน้าคลังรายคลังไม่มีในเมนูแล้ว จึงไม่ใช้ switchPage(m.pg))
 function alertJump(code) {
   document.getElementById('alertPanelWrap')?.classList.remove('show');
@@ -928,7 +928,7 @@ function alertJump(code) {
   masterCatFilter = m ? m.pg : 'all';
   switchPage('master');
   const q = document.getElementById('masterSearch');
-  if (q) q.value = code;
+  if (q) q.value = m ? m.name : code;
   if (typeof buildCatTabs === 'function') buildCatTabs();
   renderMasterContent();
 }
