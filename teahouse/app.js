@@ -107,14 +107,17 @@ async function initAuth() {
     currentUser = session.user;
     hideLoginScreen();
     await boot();
+    bbStartDueWatch();
   } else {
     showLoginScreen();
   }
 
   sb.auth.onAuthStateChange((_event, session) => {
     if (session) {
+      const first = !currentUser;
       currentUser = session.user;
       hideLoginScreen();
+      if (first) bbStartDueWatch();
     } else {
       currentUser = null;
       showLoginScreen();
@@ -5923,6 +5926,69 @@ async function bbPickLot(itemId, val) {
   const ok = await bbPersistItem(item, { pick_lot_id: val ? parseInt(val, 10) : null });
   if (!ok) item.pick_lot_id = null;
   bbKeepScroll(bbRender);
+}
+
+/* ───────────── แจ้งเตือนครบกำหนดคืน ───────────── */
+
+let bbDueTimer = null;
+
+function bbTodayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+
+async function bbCheckDue() {
+  try {
+    if (!currentUser || document.getElementById('bb-due-modal')) return;
+    const today = bbTodayStr();
+    const { data, error } = await sb.from('booth_borrows')
+      .select('id,title,return_due,borrower_name,store_status,product_status')
+      .lte('return_due', today).order('return_due', { ascending:true });
+    if (error || !data) return;
+    const pending = data.filter(b => ['active','partial'].includes(b.store_status) || ['active','partial'].includes(b.product_status));
+    if (!pending.length) return;
+    bbShowDuePopup(pending, today);
+  } catch (e) { console.warn('bbCheckDue', e); }
+}
+
+function bbShowDuePopup(list, today) {
+  const days = d => Math.round((new Date(today) - new Date(d)) / 86400000);
+  const secTxt = b => [
+    ['active','partial'].includes(b.store_status) ? 'อุปกรณ์สโตว์' : '',
+    ['active','partial'].includes(b.product_status) ? 'สินค้าสำเร็จรูป/ชาชง' : ''
+  ].filter(Boolean).join(' + ');
+  const rows = list.map(b => {
+    const n = days(b.return_due);
+    const tag = n > 0 ? `<span style="color:var(--red);font-weight:600">เกินกำหนด ${n} วัน</span>` : `<span style="color:#7a5900;font-weight:600">ครบกำหนดวันนี้</span>`;
+    return `<div onclick="bbDueOpen(${b.id})" style="padding:9px 10px;border:0.5px solid var(--line);border-radius:8px;margin-bottom:6px;cursor:pointer">
+      <div style="font-size:12px;font-weight:500">${bbEsc(b.title)}</div>
+      <div style="font-size:10px;color:var(--ink4);margin-top:2px">${tag} · ผู้ยืม ${bbEsc(b.borrower_name || '—')} · ยังไม่ได้คืน: ${secTxt(b)}</div>
+    </div>`;
+  }).join('');
+  const m = document.createElement('div');
+  m.className = 'modal-wrap show';
+  m.id = 'bb-due-modal';
+  m.innerHTML = `<div class="modal" style="max-width:420px;width:95%">
+    <div style="font-size:14px;font-weight:600;margin-bottom:4px"><i class="ti ti-bell-ringing" style="color:var(--red)"></i> ถึงกำหนดคืนของ ยืม-คืน Booth | Workshop</div>
+    <div style="font-size:11px;color:var(--ink4);margin-bottom:10px">ยังไม่ได้รับของคืน ${list.length} รายการ จะแจ้งเตือนอีกจนกว่าจะนับคืนเรียบร้อย</div>
+    <div style="max-height:50vh;overflow-y:auto">${rows}</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+      <button class="btn btn-sm" onclick="document.getElementById('bb-due-modal').remove()">ไว้ก่อน</button>
+      <button class="btn btn-primary btn-sm" onclick="bbDueOpen(${list[0].id})">ไปหน้ายืม-คืน</button>
+    </div>
+  </div>`;
+  document.body.appendChild(m);
+}
+
+function bbDueOpen(id) {
+  document.getElementById('bb-due-modal')?.remove();
+  bbOpen.add(id);
+  switchPage('booth-borrow');
+}
+
+function bbStartDueWatch() {
+  setTimeout(bbCheckDue, 2500);
+  if (!bbDueTimer) bbDueTimer = setInterval(bbCheckDue, 30 * 60 * 1000);
 }
 
 function bbToggle(id) {
