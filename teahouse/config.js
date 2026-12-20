@@ -18,7 +18,7 @@ window.WMS_CONFIG = {
     finish:   { label:'คลังสินค้าสำเร็จรูป', prefix:'TH', hasLot:true,  lotSupplier:false, rawFields:false, depts:['คลัง'], hasSpec:true,
                 // สินค้าสำเร็จรูปมี lot เฉพาะ 4 subcat นี้เท่านั้น
                 // subcat อื่น (สินค้า, ชาใบแบบชง, ชาตกแต่ง ฯลฯ) ไม่มี lot
-                lotSubcats: ['Finely Ground','ซองขาว','ซองฟอยล์เงิน','ซองสกรีน'] },
+                lotSubcats: ['Finely Ground','ซองขาว','ซองฟอยล์เงิน','ซองสกรีน','— แบบซองชง'] },
     equip_th: { label:'Stock Store 2',   prefix:'TH', hasLot:true,  lotSupplier:false, rawFields:false, depts:['คลัง'], hasSpec:false, hasItemLot:true },
     teahouse: { label:'Stock Tea House', prefix:'TH', hasLot:true,  lotSupplier:false, rawFields:false, depts:['คลัง'], hasSpec:false, hasItemLot:true },
   },
