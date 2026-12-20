@@ -920,6 +920,19 @@ function checkAlerts() {
   }
 }
 
+// กดรายการในกระดิ่ง → ไปหน้า Master กรองคลังนั้นและค้นหาด้วยรหัสสินค้า
+// (หน้าคลังรายคลังไม่มีในเมนูแล้ว จึงไม่ใช้ switchPage(m.pg))
+function alertJump(code) {
+  document.getElementById('alertPanelWrap')?.classList.remove('show');
+  const m = masterDB.find(x => x.code === code);
+  masterCatFilter = m ? m.pg : 'all';
+  switchPage('master');
+  const q = document.getElementById('masterSearch');
+  if (q) q.value = code;
+  if (typeof buildCatTabs === 'function') buildCatTabs();
+  renderMasterContent();
+}
+
 // เรียงตามความเร่งด่วน: หมดก่อน แล้วตามสัดส่วน stock/min จากน้อยไปมาก
 function alertSort(list) {
   const ratio = m => m.stock <= 0 ? -1 : (m.min > 0 ? m.stock / m.min : 1);
@@ -943,7 +956,7 @@ function renderAlertList(alerts) {
     const supplierLine = (m.supplier_name || leadInfo)
       ? `<div style="font-size:10px;color:var(--ink3);margin-top:1px">${m.supplier_name ? 'ผจห. '+m.supplier_name : ''}${m.supplier_name && leadInfo ? ' · ' : ''}${leadInfo}</div>`
       : '';
-    return `<div style="padding:9px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;cursor:pointer" onclick="document.getElementById('alertPanelWrap').classList.remove('show');switchPage('${m.pg}')">
+    return `<div style="padding:9px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;cursor:pointer" onclick="alertJump('${m.code}')">
       <div style="flex:1;min-width:0">
         <div style="font-size:12px;font-weight:500;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${m.name}</div>
         <div style="font-size:10px;color:var(--ink3);margin-top:1px">${cfg?.label||m.pg} · Min ${m.min}${m.max > m.stock ? ` · ควรเติม ~${Math.round((m.max - m.stock)*100)/100}${m.unit ? ' ' + m.unit : ''}` : ''}</div>
