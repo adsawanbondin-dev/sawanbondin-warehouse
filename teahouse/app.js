@@ -5909,6 +5909,20 @@ function bbEsc(s) {
 const bbItems = (b, sec) => (b.booth_borrow_items||[]).filter(i => i.section === sec);
 const bbSecStatus = (b, sec) => b[sec + '_status'] || 'legacy';
 
+/* จัดกลุ่มรายการตามหมวดหมู่ (subcat ของ master) — เรียงหมวดตามชื่อ, ในหมวดเรียงตาม seq */
+function bbCatOf(i) {
+  const m = masterDB.find(x => x.code === i.item_code);
+  return (m && m.subcat) || 'ไม่มีหมวดหมู่';
+}
+function bbGroupByCat(items) {
+  const seqOf = i => { const m = masterDB.find(x => x.code === i.item_code); return m && m.seq != null ? m.seq : 1e9; };
+  const map = new Map();
+  items.forEach(i => { const c = bbCatOf(i); if (!map.has(c)) map.set(c, []); map.get(c).push(i); });
+  return [...map.entries()]
+    .sort((a, b) => (a[0] === 'ไม่มีหมวดหมู่') - (b[0] === 'ไม่มีหมวดหมู่') || a[0].localeCompare(b[0], 'th'))
+    .map(([cat, list]) => ({ cat, items: list.slice().sort((x, y) => seqOf(x) - seqOf(y) || String(x.item_name).localeCompare(String(y.item_name), 'th')) }));
+}
+
 function bbOverallStatus(b) {
   const sts = ['store','product'].filter(s => bbItems(b,s).length).map(s => bbSecStatus(b,s));
   if (!sts.length || sts.every(s => s === 'legacy')) return b.status || 'active';
@@ -6021,9 +6035,12 @@ function bbChecklistText(borrowId, sec) {
   groups.forEach(g => {
     t += `\n【${g.cfg.label}】${g.cfg.who}${g.by ? ' · ผู้จัด ' + g.by : ''}\n`;
     if (!g.items.length) t += '(ไม่มีรายการ)\n';
-    g.items.forEach(i => {
-      const lot = bbItemLotText(i);
-      t += `☐ ${i.item_name} × ${i.qty_borrowed ?? 0}${lot ? ' (' + lot + ')' : ''}\n`;
+    bbGroupByCat(g.items).forEach(grp => {
+      t += `\n▸ ${grp.cat}\n`;
+      grp.items.forEach(i => {
+        const lot = bbItemLotText(i);
+        t += `☐ ${i.item_name} × ${i.qty_borrowed ?? 0}${lot ? ' (' + lot + ')' : ''}\n`;
+      });
     });
   });
   return t.trim();
@@ -6049,11 +6066,13 @@ function bbPrintChecklist(borrowId, sec) {
   if (!d) return;
   const { b, groups } = d;
   const blocks = groups.map(g => {
-    const rows = g.items.map((i, n) => {
+    let n = 0;
+    const rows = bbGroupByCat(g.items).map(grp => `<tr><td colspan="6" class="cat">${bbEsc(grp.cat)} (${grp.items.length})</td></tr>` + grp.items.map(i => {
       const lot = bbItemLotText(i);
-      return `<tr><td class="c">${n + 1}</td><td>${bbEsc(i.item_name)}${lot ? `<div class="s">${bbEsc(lot)}</div>` : ''}</td>
+      n++;
+      return `<tr><td class="c">${n}</td><td>${bbEsc(i.item_name)}${lot ? `<div class="s">${bbEsc(lot)}</div>` : ''}</td>
         <td class="r">${i.qty_borrowed ?? 0}</td><td class="box"></td><td class="box"></td><td class="box"></td></tr>`;
-    }).join('') || '<tr><td colspan="6" class="c">ไม่มีรายการ</td></tr>';
+    }).join('')).join('') || '<tr><td colspan="6" class="c">ไม่มีรายการ</td></tr>';
     return `<h2>${bbEsc(g.cfg.label)} <span class="s">${bbEsc(g.cfg.who)}${g.by ? ' · ผู้จัด ' + bbEsc(g.by) : ''}</span></h2>
       <table><thead><tr><th style="width:28px">#</th><th>รายการ</th><th style="width:60px">เบิก</th><th style="width:60px">เตรียม ✓</th><th style="width:70px">นับจริง</th><th style="width:60px">คืน ✓</th></tr></thead>
       <tbody>${rows}</tbody></table>
@@ -6066,7 +6085,7 @@ function bbPrintChecklist(borrowId, sec) {
       .m{font-size:12px;color:#444;margin-bottom:4px} .s{font-size:11px;color:#666;font-weight:400}
       table{border-collapse:collapse;width:100%} th,td{border:1px solid #444;padding:6px 8px;vertical-align:top}
       th{background:#eee;font-size:12px} .c{text-align:center} .r{text-align:right} .box{height:26px}
-      .sign{margin-top:14px;font-size:12px} @media print{body{margin:8mm}}
+      .cat{background:#f4f4f4;font-weight:600;font-size:12px} .sign{margin-top:14px;font-size:12px} @media print{body{margin:8mm}}
     </style></head><body>
     <h1>Checklist เตรียม/ตรวจของ: ${bbEsc(b.title)}</h1>
     <div class="m">ยืม ${bbDateTH(b.borrow_date)} · กำหนดคืน ${bbDateTH(b.return_due)} · ผู้ยืม ${bbEsc(b.borrower_name || '—')}</div>
@@ -6178,7 +6197,8 @@ function bbSectionHTML(b, sec) {
   const grid   = 'grid-template-columns:1fr 54px 54px 58px 54px 24px';
   const inp    = 'padding:3px 6px;border:0.5px solid var(--line);border-radius:5px;font-size:11px;text-align:right;width:100%;';
 
-  const rows = items.map(i => {
+  const catHead = (cat, n) => `<div style="padding:5px 12px;background:var(--s2);border-bottom:0.5px solid var(--line);font-size:10px;font-weight:600;color:var(--ink3)">${bbEsc(cat)} <span style="font-weight:400;color:var(--ink4)">(${n})</span></div>`;
+  const rowHTML = i => {
     const out        = (i.qty_out_applied || 0) > 0;
     const editBorrow = !locked && !out;
     const editReturn = !locked && out;
@@ -6221,7 +6241,9 @@ function bbSectionHTML(b, sec) {
         ? `<button onclick="bbDeleteItem(${i.id})" style="background:none;border:none;cursor:pointer;color:var(--ink4);font-size:13px">✕</button>`
         : '<span></span>'}
     </div>${lotRow}</div>`;
-  }).join('') || '<div style="padding:12px;text-align:center;font-size:11px;color:var(--ink4)">ยังไม่มีรายการ</div>';
+  };
+  const rows = bbGroupByCat(items).map(g => catHead(g.cat, g.items.length) + g.items.map(rowHTML).join('')).join('')
+    || '<div style="padding:12px;text-align:center;font-size:11px;color:var(--ink4)">ยังไม่มีรายการ</div>';
 
   const borrowBy = b[sec + '_borrow_by'] || '';
   const returnBy = b[sec + '_return_by'] || '';
