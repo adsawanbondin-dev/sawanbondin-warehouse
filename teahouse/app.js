@@ -6687,6 +6687,15 @@ async function bbConfirmBorrow(borrowId, section) {
       }
       const fcode = map[item.item_code];
       let need = (item.qty_borrowed || 0) - (item.qty_out_applied || 0);
+      if (!bbNeedsLot(item)) {
+        // สินค้าที่ไม่ใช้ lot (เช่น กระปุก): หักตามจำนวนจากยอดรวม ไม่ผูก lot
+        const rr = await sbFactory.from('items').select('stock').eq('code', fcode).single();
+        const cur = parseFloat(rr.data?.stock) || 0;
+        if (cur < need) { alert(`สต็อก Factory ไม่พอ: ${item.item_name} (${fcode}) มี ${cur} ต้องการ ${need}`); return; }
+        plan.push({ item, fcode, noLot:true, qty:need, allocs:[] });
+        lines.push(`• ${item.item_name}  (${fcode})  −${need}`);
+        continue;
+      }
       let lots;
       if (bbNeedsLot(item)) {
         // หักจาก lot ที่กำหนดเท่านั้น
@@ -6714,6 +6723,12 @@ async function bbConfirmBorrow(borrowId, section) {
     outer:
     for (const p of plan) {
       if (p.custom) { await bbPersistItem(p.item, { qty_out_applied: (p.item.qty_out_applied || 0) + p.delta }); continue; }
+      if (p.noLot) {
+        const r = await bbFactoryAdjust(p.fcode, 'withdraw', p.qty, null, note);
+        if (!r.ok) { showToast(`${p.item.item_name}: ${r.error}`,'err'); break outer; }
+        await bbPersistItem(p.item, { qty_out_applied: (p.item.qty_out_applied || 0) + p.qty });
+        continue;
+      }
       for (const a of p.allocs) {
         const r = await bbFactoryAdjust(p.fcode, 'withdraw', a.qty, a.lot.id, note);
         if (!r.ok) { showToast(`${p.item.name || p.item.item_name}: ${r.error}`,'err'); break outer; }
@@ -6764,6 +6779,14 @@ async function bbConfirmReturn(borrowId, section) {
     for (const item of items) {
       let need = item.qty_counted - (item.qty_in_applied || 0);
       if (bbIsCustom(item)) { plan.push({ item, custom:true, delta:need, allocs:[] }); lines.push(`• ${item.item_name}  +${need} (นอกคลัง ไม่บวกสต็อก)`); continue; }
+      if (!bbNeedsLot(item) && !(item.out_lots || []).length) {
+        const fm = await bbFactoryMap([item]);
+        const fc = fm[item.item_code];
+        if (!fc) { alert(`ไม่พบรหัสคลัง Factory ของ ${item.item_name}`); return; }
+        plan.push({ item, fcode: fc, noLot:true, qty:need, allocs:[] });
+        lines.push(`• ${item.item_name}  (${fc})  +${need}`);
+        continue;
+      }
       const allocs = [];
       for (const l of (item.out_lots || [])) {
         const room = (l.qty || 0) - (l.back || 0);
@@ -6792,6 +6815,12 @@ async function bbConfirmReturn(borrowId, section) {
     outer:
     for (const p of plan) {
       if (p.custom) { await bbPersistItem(p.item, { qty_in_applied: (p.item.qty_in_applied || 0) + p.delta }); continue; }
+      if (p.noLot) {
+        const r = await bbFactoryAdjust(p.fcode, 'return_good', p.qty, null, note);
+        if (!r.ok) { showToast(`${p.item.item_name}: ${r.error}`,'err'); break outer; }
+        await bbPersistItem(p.item, { qty_in_applied: (p.item.qty_in_applied || 0) + p.qty });
+        continue;
+      }
       for (const a of p.allocs) {
         const r = await bbFactoryAdjust(a.lot.fcode || p.fcode, 'return_good', a.qty, a.lot.id, note);
         if (!r.ok) { showToast(`${p.item.item_name}: ${r.error}`,'err'); break outer; }
