@@ -5910,7 +5910,11 @@ const bbItems = (b, sec) => (b.booth_borrow_items||[]).filter(i => i.section ===
 const bbSecStatus = (b, sec) => b[sec + '_status'] || 'legacy';
 
 /* จัดกลุ่มรายการตามหมวดหมู่ (subcat ของ master) — เรียงหมวดตามชื่อ, ในหมวดเรียงตาม seq */
+const BB_CUSTOM = '__custom__';
+const bbIsCustom = i => !i.item_code || i.item_code === BB_CUSTOM;
+
 function bbCatOf(i) {
+  if (bbIsCustom(i)) return 'รายการนอกคลัง';
   const m = masterDB.find(x => x.code === i.item_code);
   return (m && m.subcat) || 'ไม่มีหมวดหมู่';
 }
@@ -5919,7 +5923,7 @@ function bbGroupByCat(items) {
   const map = new Map();
   items.forEach(i => { const c = bbCatOf(i); if (!map.has(c)) map.set(c, []); map.get(c).push(i); });
   return [...map.entries()]
-    .sort((a, b) => (a[0] === 'ไม่มีหมวดหมู่') - (b[0] === 'ไม่มีหมวดหมู่') || a[0].localeCompare(b[0], 'th'))
+    .sort((a, b) => ((a[0] === 'ไม่มีหมวดหมู่') + 2 * (a[0] === 'รายการนอกคลัง')) - ((b[0] === 'ไม่มีหมวดหมู่') + 2 * (b[0] === 'รายการนอกคลัง')) || a[0].localeCompare(b[0], 'th'))
     .map(([cat, list]) => ({ cat, items: list.slice().sort((x, y) => seqOf(x) - seqOf(y) || String(x.item_name).localeCompare(String(y.item_name), 'th')) }));
 }
 
@@ -6436,6 +6440,10 @@ function bbAddItemModal(borrowId, section) {
                oninput="bbItemSearch()" onfocus="bbItemSearch()">
         <div id="bb-item-pop" style="display:none;position:absolute;left:0;right:0;top:100%;z-index:50;max-height:220px;overflow-y:auto;background:var(--bg,#fff);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.15);margin-top:2px"></div>
       </div>
+      <label style="display:flex;align-items:flex-start;gap:6px;font-size:11px;color:var(--ink3);cursor:pointer">
+        <input type="checkbox" id="bb-item-custom" onchange="bbToggleCustom()" style="margin-top:2px">
+        <span>รายการนอกคลัง (พิมพ์ชื่อเอง)<br><span style="font-size:10px;color:var(--ink4)">ใช้บันทึก/เช็คของเท่านั้น ไม่หักและไม่บวกสต็อก</span></span>
+      </label>
       <div>
         <label style="font-size:10px;color:var(--ink4);display:block;margin-bottom:4px">จำนวนที่เบิก</label>
         <input class="fi" id="bb-item-qty" type="number" min="1" value="1">
@@ -6450,10 +6458,20 @@ function bbAddItemModal(borrowId, section) {
   setTimeout(() => document.getElementById('bb-item-q')?.focus(), 50);
 }
 
+function bbToggleCustom() {
+  const on = document.getElementById('bb-item-custom')?.checked;
+  const inp = document.getElementById('bb-item-q');
+  const pop = document.getElementById('bb-item-pop');
+  if (pop) pop.style.display = 'none';
+  bbPicked = null;
+  if (inp) { inp.value = ''; inp.placeholder = on ? 'พิมพ์ชื่อรายการ เช่น โต๊ะพับ, ป้ายไวนิล…' : 'พิมพ์ชื่อหรือรหัสสินค้า…'; inp.focus(); }
+}
+
 function bbItemSearch() {
   const inp = document.getElementById('bb-item-q');
   const pop = document.getElementById('bb-item-pop');
   if (!inp || !pop) return;
+  if (document.getElementById('bb-item-custom')?.checked) { pop.style.display = 'none'; return; }
   bbPicked = null; // พิมพ์ใหม่ = ต้องเลือกจาก popup อีกครั้ง
   const q = inp.value.trim().toLowerCase();
   const hits = bbPickList.filter(m => !q || (m.name||'').toLowerCase().includes(q) || (m.code||'').toLowerCase().includes(q)).slice(0, 40);
@@ -6474,9 +6492,11 @@ function bbItemPick(code) {
 
 async function bbAddItem(borrowId, section) {
   const qty  = parseFloat(document.getElementById('bb-item-qty')?.value) || 1;
-  const code = bbPicked?.code;
-  const name = bbPicked?.name || '';
-  if (!name || !code) { showToast('กรุณาพิมพ์ค้นหาแล้วเลือกรายการจากรายการที่ขึ้น','err'); return; }
+  const custom = !!document.getElementById('bb-item-custom')?.checked;
+  const code = custom ? BB_CUSTOM : bbPicked?.code;
+  const name = custom ? (document.getElementById('bb-item-q')?.value || '').trim() : (bbPicked?.name || '');
+  if (custom && !name) { showToast('กรุณาพิมพ์ชื่อรายการ','err'); return; }
+  if (!custom && (!name || !code)) { showToast('กรุณาพิมพ์ค้นหาแล้วเลือกรายการจากรายการที่ขึ้น','err'); return; }
   const { error } = await sb.from('booth_borrow_items').insert({
     borrow_id: borrowId, section, item_code: code,
     item_name: name, qty_borrowed: qty, qty_returned: null
@@ -6604,6 +6624,7 @@ async function bbConfirmBorrow(borrowId, section) {
     const lines = [];
     for (const item of items) {
       const delta = (item.qty_borrowed || 0) - (item.qty_out_applied || 0);
+      if (bbIsCustom(item)) { plan.push({ item, delta, custom:true }); lines.push(`• ${item.item_name}  ×${delta} (นอกคลัง ไม่หักสต็อก)`); continue; }
       const m = masterDB.find(x => x.code === item.item_code);
       if (!item.item_code || !m) { alert(`ไม่พบรายการ "${item.item_name}" ในคลัง Tea House`); return; }
       const { data: row } = await sb.from('items').select('stock').eq('code', item.item_code).single();
@@ -6614,13 +6635,14 @@ async function bbConfirmBorrow(borrowId, section) {
     }
     if (!confirm(`เบิก${cfg.label} (ผู้จัด: ${by})\nหัก${cfg.target}:\n${lines.join('\n')}\n\nยืนยัน?`)) return;
     for (const p of plan) {
+      if (p.custom) { await bbPersistItem(p.item, { qty_out_applied: (p.item.qty_out_applied || 0) + p.delta }); continue; }
       const r = await bbStoreAdjust(p.item.item_code, -p.delta);
       if (!r.ok) { showToast(`${p.item.item_name}: ${r.error}`,'err'); break; }
       await bbPersistItem(p.item, { qty_out_applied: (p.item.qty_out_applied || 0) + p.delta });
     }
   } else {
-    const map = await bbFactoryMap(items);
-    const unmapped = items.filter(i => !map[i.item_code]);
+    const map = await bbFactoryMap(items.filter(i => !bbIsCustom(i)));
+    const unmapped = items.filter(i => !bbIsCustom(i) && !map[i.item_code]);
     if (unmapped.length) {
       alert('ยังไม่ได้ผูกรหัสกับคลัง Factory (item_factory_map):\n' + unmapped.map(i => `• ${i.item_name} (${i.item_code})`).join('\n') + '\n\nกรุณาให้ผู้ดูแลเพิ่ม mapping ก่อน');
       return;
@@ -6632,6 +6654,12 @@ async function bbConfirmBorrow(borrowId, section) {
     }
     const lines = [];
     for (const item of items) {
+      if (bbIsCustom(item)) {
+        const d = (item.qty_borrowed || 0) - (item.qty_out_applied || 0);
+        plan.push({ item, custom:true, delta:d, allocs:[] });
+        lines.push(`• ${item.item_name}  ×${d} (นอกคลัง ไม่หักสต็อก)`);
+        continue;
+      }
       const fcode = map[item.item_code];
       let need = (item.qty_borrowed || 0) - (item.qty_out_applied || 0);
       let lots;
@@ -6660,6 +6688,7 @@ async function bbConfirmBorrow(borrowId, section) {
     const note = `ยืม Booth/Workshop: ${b.title} (ผู้จัด ${by})`;
     outer:
     for (const p of plan) {
+      if (p.custom) { await bbPersistItem(p.item, { qty_out_applied: (p.item.qty_out_applied || 0) + p.delta }); continue; }
       for (const a of p.allocs) {
         const r = await bbFactoryAdjust(p.fcode, 'withdraw', a.qty, a.lot.id, note);
         if (!r.ok) { showToast(`${p.item.name || p.item.item_name}: ${r.error}`,'err'); break outer; }
@@ -6703,12 +6732,13 @@ async function bbConfirmReturn(borrowId, section) {
   if (section === 'store') {
     for (const item of items) {
       const delta = item.qty_counted - (item.qty_in_applied || 0);
-      plan.push({ item, delta });
-      lines.push(`• ${item.item_name}  +${delta}`);
+      plan.push({ item, delta, custom: bbIsCustom(item) });
+      lines.push(`• ${item.item_name}  +${delta}${bbIsCustom(item) ? ' (นอกคลัง ไม่บวกสต็อก)' : ''}`);
     }
   } else {
     for (const item of items) {
       let need = item.qty_counted - (item.qty_in_applied || 0);
+      if (bbIsCustom(item)) { plan.push({ item, custom:true, delta:need, allocs:[] }); lines.push(`• ${item.item_name}  +${need} (นอกคลัง ไม่บวกสต็อก)`); continue; }
       const allocs = [];
       for (const l of (item.out_lots || [])) {
         const room = (l.qty || 0) - (l.back || 0);
@@ -6727,6 +6757,7 @@ async function bbConfirmReturn(borrowId, section) {
 
   if (section === 'store') {
     for (const p of plan) {
+      if (p.custom) { await bbPersistItem(p.item, { qty_in_applied: (p.item.qty_in_applied || 0) + p.delta }); continue; }
       const r = await bbStoreAdjust(p.item.item_code, p.delta);
       if (!r.ok) { showToast(`${p.item.item_name}: ${r.error}`,'err'); break; }
       await bbPersistItem(p.item, { qty_in_applied: (p.item.qty_in_applied || 0) + p.delta });
@@ -6735,6 +6766,7 @@ async function bbConfirmReturn(borrowId, section) {
     const note = `คืน Booth/Workshop: ${b.title} (ผู้นับ ${by})`;
     outer:
     for (const p of plan) {
+      if (p.custom) { await bbPersistItem(p.item, { qty_in_applied: (p.item.qty_in_applied || 0) + p.delta }); continue; }
       for (const a of p.allocs) {
         const r = await bbFactoryAdjust(a.lot.fcode || p.fcode, 'return_good', a.qty, a.lot.id, note);
         if (!r.ok) { showToast(`${p.item.item_name}: ${r.error}`,'err'); break outer; }
