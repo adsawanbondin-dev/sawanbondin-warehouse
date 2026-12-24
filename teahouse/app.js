@@ -6606,13 +6606,27 @@ async function bbFactoryMap(items) {
 }
 
 // ใช้ RPC เดียวกับแอป Factory (ทำใน transaction เดียว บันทึก transaction ให้เอง)
-async function bbFactoryAdjust(code, action, qty, lotId, note) {
+async function bbFactoryAdjust(code, action, qty, lotId, note, who) {
   const { data, error } = await sbFactory.rpc('adjust_stock_with_lot', {
     p_code: code, p_action: action, p_qty: qty, p_lot_id: lotId || null,
     p_lot_sw: null, p_lot_sp: null, p_lot_name: null, p_note: note || null
   });
   if (error) return { ok:false, error:error.message };
   if (!data || data.ok === false) return { ok:false, error:(data && data.error) || 'unknown', available: data && data.available };
+  // RPC ปรับเฉพาะสต็อก — ต้องบันทึกประวัติ (transactions) เองให้ขึ้นในหน้าประวัติของ Factory
+  try {
+    const { data: fItem } = await sbFactory.from('items').select('name,pg').eq('code', code).single();
+    const nw = data.new_stock;
+    const out = action === 'withdraw';
+    await sbFactory.from('transactions').insert({
+      item_code: code, item_name: fItem?.name || code, pg: fItem?.pg || 'finish',
+      action_type: action, quantity: qty,
+      old_stock: nw == null ? null : (out ? nw + qty : nw - qty), new_stock: nw ?? null,
+      operator_name: who || 'Tea House', department: 'Tea House',
+      note: note || '', via: 'manual', lot_id: lotId || null,
+      created_at: new Date().toISOString()
+    });
+  } catch (e) { console.warn('bb tx log', e); }
   return data;
 }
 
@@ -6724,13 +6738,13 @@ async function bbConfirmBorrow(borrowId, section) {
     for (const p of plan) {
       if (p.custom) { await bbPersistItem(p.item, { qty_out_applied: (p.item.qty_out_applied || 0) + p.delta }); continue; }
       if (p.noLot) {
-        const r = await bbFactoryAdjust(p.fcode, 'withdraw', p.qty, null, note);
+        const r = await bbFactoryAdjust(p.fcode, 'withdraw', p.qty, null, note, by);
         if (!r.ok) { showToast(`${p.item.item_name}: ${r.error}`,'err'); break outer; }
         await bbPersistItem(p.item, { qty_out_applied: (p.item.qty_out_applied || 0) + p.qty });
         continue;
       }
       for (const a of p.allocs) {
-        const r = await bbFactoryAdjust(p.fcode, 'withdraw', a.qty, a.lot.id, note);
+        const r = await bbFactoryAdjust(p.fcode, 'withdraw', a.qty, a.lot.id, note, by);
         if (!r.ok) { showToast(`${p.item.name || p.item.item_name}: ${r.error}`,'err'); break outer; }
         const lots = (p.item.out_lots || []).map(x => ({ ...x }));
         const ex = lots.find(x => x.id === a.lot.id);
@@ -6816,13 +6830,13 @@ async function bbConfirmReturn(borrowId, section) {
     for (const p of plan) {
       if (p.custom) { await bbPersistItem(p.item, { qty_in_applied: (p.item.qty_in_applied || 0) + p.delta }); continue; }
       if (p.noLot) {
-        const r = await bbFactoryAdjust(p.fcode, 'return_good', p.qty, null, note);
+        const r = await bbFactoryAdjust(p.fcode, 'return_good', p.qty, null, note, by);
         if (!r.ok) { showToast(`${p.item.item_name}: ${r.error}`,'err'); break outer; }
         await bbPersistItem(p.item, { qty_in_applied: (p.item.qty_in_applied || 0) + p.qty });
         continue;
       }
       for (const a of p.allocs) {
-        const r = await bbFactoryAdjust(a.lot.fcode || p.fcode, 'return_good', a.qty, a.lot.id, note);
+        const r = await bbFactoryAdjust(a.lot.fcode || p.fcode, 'return_good', a.qty, a.lot.id, note, by);
         if (!r.ok) { showToast(`${p.item.item_name}: ${r.error}`,'err'); break outer; }
         const lots = (p.item.out_lots || []).map(x => ({ ...x }));
         const ex = lots.find(x => x.id === a.lot.id);
