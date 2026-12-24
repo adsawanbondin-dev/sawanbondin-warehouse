@@ -121,10 +121,10 @@ function exportPdf_(ss, fileName) {
   return res.getBlob().setName(fileName + '.pdf');
 }
 
-function getFolder_() {
-  const id = props_().getProperty('FOLDER_ID');
+function getFolder_(folderName, propName) {
+  const id = props_().getProperty(propName || 'FOLDER_ID');
   if (id) return DriveApp.getFolderById(id);
-  const name = 'รายการแจ้งผลิต';
+  const name = folderName || 'รายการแจ้งผลิต';
   const it = DriveApp.getFoldersByName(name);
   return it.hasNext() ? it.next() : DriveApp.createFolder(name);
 }
@@ -192,4 +192,114 @@ function installTrigger() {
     .forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('sendProductionReport')
     .timeBased().everyDays(1).atHour(8).nearMinute(30).inTimezone(CONFIG.TIMEZONE).create();
+}
+
+
+/* ═══════════════════════════════════════════════════════════════
+ * รายงานยอดคงเหลือสินค้าสำเร็จรูป (ทุกรายการ) → PDF → LINE
+ * ต้องรัน sql/factory_stock_report_api.sql ใน Supabase Factory ก่อน (ใช้ PROD_KEY ตัวเดิม)
+ * Script properties เพิ่มเติม (ไม่บังคับ): STOCK_FOLDER_ID = โฟลเดอร์ Drive ที่เก็บ PDF รายงานนี้
+ * ═══════════════════════════════════════════════════════════════ */
+
+function fetchStock_() {
+  const key = props_().getProperty('PROD_KEY');
+  if (!key) throw new Error('ยังไม่ได้ตั้ง Script property: PROD_KEY');
+  const res = UrlFetchApp.fetch(CONFIG.SUPABASE_URL + '/rest/v1/rpc/get_finished_stock', {
+    method: 'post', contentType: 'application/json',
+    headers: { apikey: CONFIG.SUPABASE_KEY },
+    payload: JSON.stringify({ p_key: key }),
+    muteHttpExceptions: true,
+  });
+  if (res.getResponseCode() !== 200) {
+    throw new Error('ดึงข้อมูลไม่สำเร็จ (' + res.getResponseCode() + '): ' + res.getContentText().slice(0, 300));
+  }
+  return JSON.parse(res.getContentText());
+}
+
+function buildStockSheet_(rows, dateStr) {
+  const ss = SpreadsheetApp.create('ยอดคงเหลือสินค้าสำเร็จรูป ' + dateStr);
+  const sh = ss.getSheets()[0];
+  sh.setName('คงเหลือ');
+  const N = 3;
+  const out = [], kinds = [];
+  const push = (arr, kind) => { out.push(arr.concat(Array(N - arr.length).fill(''))); kinds.push(kind); };
+
+  push(['ยอดคงเหลือสินค้าสำเร็จรูป ' + longDate_()], 'title');
+  push([], 'blank');
+  push(['#', 'รายการ', 'คงเหลือ'], 'head');
+  let lastSub = null, n = 0;
+  rows.forEach(r => {
+    if (r.subcat && r.subcat !== lastSub) { push([r.subcat], 'sub'); }   // หัวหมวด เมื่อหมวดเปลี่ยน (ตามลำดับในระบบ)
+    lastSub = r.subcat;
+    n++;
+    push([n, r.name, r.stock], 'row:' + (r.stock <= 0 ? 'zero' : 'ok'));
+  });
+
+  sh.getRange(1, 1, out.length, N).setValues(out);
+  sh.getDataRange().setFontFamily('Sarabun').setFontSize(14).setFontColor('#000000').setVerticalAlignment('middle');
+  sh.setColumnWidth(1, 46); sh.setColumnWidth(2, 460); sh.setColumnWidth(3, 110);
+
+  const line = '#d0d0d0', solid = SpreadsheetApp.BorderStyle.SOLID;
+  kinds.forEach((k, i) => {
+    const r = i + 1, rng = sh.getRange(r, 1, 1, N);
+    if (k === 'title') {
+      rng.merge().setHorizontalAlignment('center').setFontSize(22).setFontWeight('bold');
+      sh.setRowHeight(r, 48);
+    } else if (k === 'head') {
+      sh.setRowHeight(r, 28);
+      rng.setHorizontalAlignment('center').setFontWeight('bold').setBackground('#eeeeee').setBorder(true, true, true, true, true, true, line, solid);
+    } else if (k === 'sub') {
+      sh.setRowHeight(r, 26);
+      rng.merge().setHorizontalAlignment('left').setFontWeight('bold').setFontSize(13).setBackground('#f6f6f6').setBorder(true, true, true, true, false, false, line, solid);
+    } else if (k.indexOf('row:') === 0) {
+      sh.setRowHeight(r, 28);
+      rng.setBorder(true, true, true, true, true, true, line, solid);
+      sh.getRange(r, 1).setHorizontalAlignment('center');
+      sh.getRange(r, 2).setHorizontalAlignment('left');
+      sh.getRange(r, 3).setHorizontalAlignment('center').setFontWeight('bold').setNumberFormat('#,##0.##');
+      if (k === 'row:zero') sh.getRange(r, 3).setBackground('#f4cccc').setFontColor('#b00000');   // 0 = พื้นแดงอ่อน ตัวเลขแดงเข้ม
+    }
+  });
+  SpreadsheetApp.flush();
+  return ss;
+}
+
+function sendStockReport() {
+  const p = props_();
+  const dateStr = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'dd/MM/yyyy');
+  const fileName = 'ยอดคงเหลือสินค้าสำเร็จรูป ' + Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  const to = (p.getProperty('RECIPIENTS') || '').trim();
+  const useLine = !!(p.getProperty('LINE_TOKEN') && p.getProperty('LINE_TO'));
+  if (!to && !useLine) throw new Error('ต้องตั้ง LINE_TOKEN + LINE_TO หรือ RECIPIENTS อย่างใดอย่างหนึ่ง');
+
+  const rows = fetchStock_();
+  if (!rows.length) return;
+
+  const ss = buildStockSheet_(rows, dateStr);
+  try {
+    const pdf = exportPdf_(ss, fileName);
+    const file = getFolder_('ยอดคงเหลือสินค้าสำเร็จรูป', 'STOCK_FOLDER_ID').createFile(pdf);
+    file.setSharing(CONFIG.SHARE_LINK_PUBLIC ? DriveApp.Access.ANYONE_WITH_LINK : DriveApp.Access.PRIVATE, DriveApp.Permission.VIEW);
+    const link = file.getUrl();
+    if (useLine) sendLine_('ยอดคงเหลือสินค้าสำเร็จรูป วันที่ ' + dateStr + '\n' + link);
+    if (to) {
+      GmailApp.sendEmail(to, 'ยอดคงเหลือสินค้าสำเร็จรูป ' + dateStr,
+        'ยอดคงเหลือสินค้าสำเร็จรูปประจำวันที่ ' + dateStr + ' (' + rows.length + ' รายการ)\n' + link + '\n\n(ส่งอัตโนมัติจากระบบคลัง Sawanbondin)',
+        { attachments: [pdf], name: CONFIG.SENDER_NAME });
+    }
+  } finally {
+    DriveApp.getFileById(ss.getId()).setTrashed(true);
+  }
+}
+
+/** ทดสอบส่งรายงานคงเหลือทันที */
+function testStockRun() { sendStockReport(); }
+
+/** ตั้งเวลาส่งทุกวัน ~08:40 (รันครั้งเดียว) เปลี่ยนชั่วโมง/นาทีได้ตามต้องการ */
+function installStockTrigger() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'sendStockReport')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('sendStockReport')
+    .timeBased().everyDays(1).atHour(8).nearMinute(40).inTimezone(CONFIG.TIMEZONE).create();
 }
