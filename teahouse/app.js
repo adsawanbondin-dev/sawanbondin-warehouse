@@ -5911,6 +5911,10 @@ const bbSecStatus = (b, sec) => b[sec + '_status'] || 'legacy';
 
 /* จัดกลุ่มรายการตามหมวดหมู่ (subcat ของ master) — เรียงหมวดตามชื่อ, ในหมวดเรียงตาม seq */
 const BB_CUSTOM = '__custom__';
+let bbSkip = new Set();   // id รายการที่ติ๊กออก (รอของ) — ไม่เบิกในรอบนี้
+const bbPending = i => (i.qty_borrowed || 0) > (i.qty_out_applied || 0);
+function bbToggleSkip(id, on) { if (on) bbSkip.delete(id); else bbSkip.add(id); bbKeepScroll(bbRender); }
+
 const bbIsCustom = i => !i.item_code || i.item_code === BB_CUSTOM;
 
 function bbCatOf(i) {
@@ -6229,8 +6233,12 @@ function bbSectionHTML(b, sec) {
           </select></div>`;
       }
     }
+    const pickable = canAdd && bbPending(i);
+    const nameCell = pickable
+      ? `<label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:500;cursor:pointer;${bbSkip.has(i.id) ? 'opacity:.5' : ''}"><input type="checkbox" ${bbSkip.has(i.id) ? '' : 'checked'} onchange="bbToggleSkip(${i.id},this.checked)" title="ติ๊กออก = รอของ ยังไม่เบิกรอบนี้"><span>${bbEsc(i.item_name)}${bbSkip.has(i.id) ? ' <span style="font-size:9px;color:var(--ink4)">(รอของ)</span>' : ''}</span></label>`
+      : `<div style="font-size:12px;font-weight:500">${bbEsc(i.item_name)}</div>`;
     return `<div style="border-bottom:0.5px solid var(--line)"><div style="display:grid;${grid};padding:8px 12px;align-items:center;gap:4px">
-      <div style="font-size:12px;font-weight:500">${bbEsc(i.item_name)}</div>
+      ${nameCell}
       <input type="number" min="0" value="${i.qty_borrowed ?? 0}" ${editBorrow ? '' : 'readonly'}
         style="${inp}background:${editBorrow ? 'var(--surface)' : 'var(--s2)'}"
         onchange="bbUpdateItem(${i.id},'qty_borrowed',this.value)">
@@ -6255,10 +6263,15 @@ function bbSectionHTML(b, sec) {
   const fld = 'padding:3px 8px;border:0.5px solid var(--line);border-radius:5px;font-size:11px;background:var(--surface);';
 
   let actionBtn = '';
+  const pend = items.filter(bbPending);
+  const sel  = pend.filter(i => !bbSkip.has(i.id));
+  const borrowBtn = pend.length
+    ? `<button class="btn btn-sm" onclick="bbConfirmBorrow(${b.id},'${sec}')" style="background:#013c58;color:#fff;border-color:#013c58;font-size:11px">ยืนยันเบิก ${sel.length}/${pend.length} รายการ → หัก${cfg.target}</button>`
+    : '';
   if (st === 'draft') {
-    actionBtn = `<button class="btn btn-sm" onclick="bbConfirmBorrow(${b.id},'${sec}')" style="background:#013c58;color:#fff;border-color:#013c58;font-size:11px">ยืนยันเบิก → หัก${cfg.target}</button>`;
+    actionBtn = borrowBtn;
   } else if (st === 'active' || st === 'partial') {
-    actionBtn = `<button class="btn btn-sm btn-primary" onclick="bbConfirmReturn(${b.id},'${sec}')" style="font-size:11px">ยืนยันนับจริง → บวก${cfg.target}</button>`;
+    actionBtn = `<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">${borrowBtn}<button class="btn btn-sm btn-primary" onclick="bbConfirmReturn(${b.id},'${sec}')" style="font-size:11px">ยืนยันนับจริง → บวก${cfg.target}</button></div>`;
   }
 
   return `<div style="border:0.5px solid var(--line);border-radius:8px;overflow:hidden">
@@ -6627,8 +6640,8 @@ async function bbConfirmBorrow(borrowId, section) {
   const by = (b[section + '_borrow_by'] || '').trim();
   if (!by) { showToast('กรุณาใส่ชื่อผู้จัด (เบิก) ก่อน','err'); return; }
 
-  const items = bbItems(b, section).filter(i => (i.qty_borrowed || 0) > (i.qty_out_applied || 0));
-  if (!items.length) { showToast('ไม่มีรายการที่ต้องเบิกเพิ่ม','err'); return; }
+  const items = bbItems(b, section).filter(i => bbPending(i) && !bbSkip.has(i.id));
+  if (!items.length) { showToast(bbItems(b, section).some(bbPending) ? 'ติ๊กเลือกรายการที่พร้อมเบิกก่อน' : 'ไม่มีรายการที่ต้องเบิกเพิ่ม','err'); return; }
   const cfg = BB_SECTIONS[section];
   const plan = [];   // product: { item, fcode, allocs:[{lot,qty}] } | store: { item, delta }
 
@@ -6718,7 +6731,7 @@ async function bbConfirmBorrow(borrowId, section) {
   if (!b[section + '_borrowed_at']) patch[section + '_borrowed_at'] = new Date().toISOString();
   if (Object.keys(patch).length) await bbPersistBorrow(b, patch);
   await bbSyncOverall(b);
-  showToast(done ? 'เบิกและหักสต็อกเรียบร้อยค่ะ' : 'เบิกบางรายการสำเร็จ ที่เหลือกรุณากดยืนยันอีกครั้ง', done ? undefined : 'err');
+  showToast(done ? 'เบิกและหักสต็อกเรียบร้อยค่ะ' : 'เบิกรายการที่เลือกแล้ว ที่เหลือรอของ กดยืนยันเบิกอีกครั้งเมื่อพร้อม');
   await bbLoadBorrows();
   bbKeepScroll(bbRender);
 }
