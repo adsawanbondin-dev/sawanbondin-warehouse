@@ -236,12 +236,21 @@ function buildStockSheet_(rows, dateStr, title) {
   push([title + ' ' + longDate_()], 'title');
   push([], 'blank');
   push(['#', 'รายการ', 'คงเหลือ'], 'head');
-  let lastSub = null, n = 0;
+  // รวมรายการหมวดเดียวกันไว้ด้วยกัน: เรียงหมวดตามที่ปรากฏก่อนในระบบ, ในหมวดเรียงตามลำดับในระบบ
+  const groups = [], idx = {};
   rows.forEach(r => {
-    if (r.subcat && r.subcat !== lastSub) { push([r.subcat], 'sub'); }   // หัวหมวด เมื่อหมวดเปลี่ยน (ตามลำดับในระบบ)
-    lastSub = r.subcat;
-    n++;
-    push([n, r.name, r.stock], 'row:' + (r.stock <= 0 ? 'zero' : 'ok'));
+    const key = r.subcat || 'อื่น ๆ';
+    if (!(key in idx)) { idx[key] = groups.length; groups.push({ name: key, items: [] }); }
+    groups[idx[key]].items.push(r);
+  });
+  const multi = groups.length > 1;
+  let n = 0;
+  groups.forEach(g => {
+    if (multi) push([g.name], 'sub');
+    g.items.forEach(r => {
+      n++;
+      push([n, r.name, r.stock], 'row:' + (r.stock <= 0 ? 'zero' : 'ok'));
+    });
   });
 
   sh.getRange(1, 1, out.length, N).setValues(out);
