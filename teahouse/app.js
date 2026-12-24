@@ -5889,6 +5889,8 @@ let bbOpen = new Set();      // id ใบยืมที่กางอยู่
 let bbFMap = {};             // TH code -> Factory code
 let bbLotsByF = {};          // Factory code -> [lots]
 let bbInit = false;
+let bbTab = 'open';           // open = ใบที่ยังไม่ปิด / history = คืนครบ-ปิดยอดแล้ว
+let bbQ = '';                // คำค้นหา
 
 const BB_SECTIONS = {
   store:   { label:'อุปกรณ์สโตว์',                          who:'เจ้าหน้าที่ Tea House', target:'คลัง Tea House', borrowLbl:'เบิก' },
@@ -6315,12 +6317,79 @@ function bbSectionHTML(b, sec) {
   </div>`;
 }
 
+function bbSetTab(t) { bbTab = t; bbRender(); }
+function bbSetQ(v) { bbQ = v || ''; bbRender(); }
+
+async function bbShowHistory(id) {
+  const b = bbBorrows.find(x => x.id === id);
+  if (!b) return;
+  const dt = d => d ? new Date(d).toLocaleString('th-TH',{day:'2-digit',month:'short',year:'2-digit',hour:'2-digit',minute:'2-digit'}) : '';
+  const ev = [{ t:b.created_at, txt:`สร้างใบยืม · ผู้ขอเบิก ${b.borrower_name || '—'}` }];
+  ['store','product'].forEach(k => {
+    const lb = BB_SECTIONS[k].label;
+    if (b[k + '_borrowed_at']) ev.push({ t:b[k + '_borrowed_at'], txt:`เบิก${lb} · ผู้จัด ${b[k + '_borrow_by'] || '—'}` });
+    if (b[k + '_returned_at']) ev.push({ t:b[k + '_returned_at'], txt:`นับคืน${lb} เรียบร้อย · ผู้นับ ${b[k + '_return_by'] || '—'}` });
+  });
+  ev.sort((x, y) => new Date(x.t) - new Date(y.t));
+
+  const itemTable = k => {
+    const its = bbItems(b, k);
+    if (!its.length) return '';
+    const rows = bbGroupByCat(its).map(g => `<tr><td colspan="5" style="background:var(--s2);font-size:10px;font-weight:600;padding:4px 8px">${bbEsc(g.cat)}</td></tr>` + g.items.map(i => {
+      const d = (i.qty_counted === null || i.qty_counted === undefined) ? '—' : ((i.qty_borrowed || 0) - i.qty_counted);
+      return `<tr><td style="padding:4px 8px">${bbEsc(i.item_name)}</td><td style="text-align:right">${i.qty_borrowed ?? 0}</td><td style="text-align:right">${i.qty_returned ?? '—'}</td><td style="text-align:right">${i.qty_counted ?? '—'}</td><td style="text-align:right;font-weight:600;color:${d > 0 ? 'var(--red)' : 'inherit'}">${d}</td></tr>`;
+    }).join('')).join('');
+    return `<div style="font-size:11px;font-weight:500;margin:10px 0 4px">${bbEsc(BB_SECTIONS[k].label)}</div>
+      <table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr style="color:var(--ink4);text-align:right"><th style="text-align:left;padding:4px 8px;font-weight:400">รายการ</th><th style="font-weight:400">เบิก</th><th style="font-weight:400">คืน</th><th style="font-weight:400">นับจริง</th><th style="font-weight:400">ส่วนต่าง</th></tr></thead><tbody>${rows}</tbody></table>`;
+  };
+
+  const modal = document.createElement('div');
+  modal.className = 'modal-wrap show';
+  modal.id = 'bb-hist-modal';
+  modal.innerHTML = `<div class="modal" style="max-width:560px;width:95%;max-height:90vh;overflow-y:auto">
+    <div style="font-size:13px;font-weight:500;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <span>ประวัติ: ${bbEsc(b.title)}</span>
+      <button class="btn btn-sm" onclick="document.getElementById('bb-hist-modal').remove()">ปิด</button>
+    </div>
+    <div style="font-size:11px;font-weight:500;margin-bottom:4px">ลำดับเหตุการณ์</div>
+    ${ev.map(e => `<div style="font-size:11px;padding:3px 0;color:var(--ink3)"><span style="color:var(--ink4);display:inline-block;min-width:120px">${dt(e.t)}</span>${bbEsc(e.txt)}</div>`).join('')}
+    ${itemTable('store')}${itemTable('product')}
+    <div style="font-size:11px;font-weight:500;margin:12px 0 4px">การเคลื่อนไหวสต็อก Factory (สินค้า)</div>
+    <div id="bb-hist-tx" style="font-size:11px;color:var(--ink4)">กำลังโหลด…</div>
+  </div>`;
+  document.body.appendChild(modal);
+
+  try {
+    const [a, c] = await Promise.all([
+      sbFactory.from('transactions').select('created_at,item_name,action_type,quantity,lot_id,operator_name').like('note', 'ยืม Booth/Workshop: ' + b.title + '%'),
+      sbFactory.from('transactions').select('created_at,item_name,action_type,quantity,lot_id,operator_name').like('note', 'คืน Booth/Workshop: ' + b.title + '%')
+    ]);
+    const tx = [...(a.data || []), ...(c.data || [])].sort((x, y) => new Date(x.created_at) - new Date(y.created_at));
+    const box = document.getElementById('bb-hist-tx');
+    if (!box) return;
+    box.innerHTML = tx.length
+      ? `<table style="width:100%;border-collapse:collapse"><tbody>${tx.map(t => `<tr style="border-bottom:0.5px solid var(--line)"><td style="padding:4px 8px;color:var(--ink4);white-space:nowrap">${dt(t.created_at)}</td><td>${t.action_type === 'withdraw' ? 'เบิก' : 'คืน'}</td><td>${bbEsc(t.item_name)}</td><td style="text-align:right;font-weight:600">${t.action_type === 'withdraw' ? '−' : '+'}${t.quantity}</td><td style="color:var(--ink4)">${t.lot_id ? 'lot ' + t.lot_id : ''}</td></tr>`).join('')}</tbody></table>`
+      : 'ยังไม่มีการเคลื่อนไหวสต็อก Factory จากใบนี้';
+  } catch (e) {
+    const box = document.getElementById('bb-hist-tx');
+    if (box) box.textContent = 'โหลดประวัติ Factory ไม่สำเร็จ';
+  }
+}
+
 function bbRender() {
   const div = document.getElementById('page-booth-borrow');
   if (!div) return;
   const fmt = d => d ? new Date(d).toLocaleDateString('th-TH',{day:'2-digit',month:'short',year:'2-digit'}) : '—';
 
-  const cards = bbBorrows.map(b => {
+  const isClosed = b => ['returned','diff'].includes(bbOverallStatus(b));
+  const nOpen = bbBorrows.filter(b => !isClosed(b)).length;
+  const nHist = bbBorrows.length - nOpen;
+  const qq = bbQ.trim().toLowerCase();
+  const shown = bbBorrows
+    .filter(b => (bbTab === 'history') === isClosed(b))
+    .filter(b => !qq || (b.title || '').toLowerCase().includes(qq) || (b.borrower_name || '').toLowerCase().includes(qq));
+
+  const cards = shown.map(b => {
     const o  = bbOverallStatus(b);
     const sc = BB_STATUS[o] || { label:{active:'กำลังยืม',returned:'คืนครบแล้ว',partial:'คืนบางส่วน'}[o] || o, color:'#7a5900', bg:'#fff8e8' };
     const lbl = {active:'กำลังยืม',returned:'คืนครบแล้ว',partial:'คืนบางส่วน',diff:'ปิดยอด (มีส่วนต่าง)'}[o] || sc.label;
@@ -6343,7 +6412,8 @@ function bbRender() {
         </div>
       </div>
       ${open ? `<div style="padding:12px 16px;display:flex;flex-direction:column;gap:10px">
-        <div style="display:flex;gap:6px;justify-content:flex-end">
+        <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap">
+          <button onclick="bbShowHistory(${b.id})" class="btn btn-sm"><i class="ti ti-history"></i> ประวัติใบนี้</button>
           <button onclick="bbPrintChecklist(${b.id},'all')" class="btn btn-sm"><i class="ti ti-printer"></i> พิมพ์ checklist ทั้งใบ</button>
           <button onclick="bbCopyChecklist(${b.id},'all')" class="btn btn-sm"><i class="ti ti-copy"></i> คัดลอกทั้งใบ</button>
         </div>
@@ -6351,7 +6421,7 @@ function bbRender() {
         ${bbSectionHTML(b, 'product')}
       </div>` : ''}
     </div>`;
-  }).join('') || `<div style="padding:40px;text-align:center;color:var(--ink4)"><i class="ti ti-arrows-exchange" style="font-size:32px;display:block;margin-bottom:8px;opacity:.3"></i>ยังไม่มีรายการยืม</div>`;
+  }).join('') || `<div style="padding:40px;text-align:center;color:var(--ink4)"><i class="ti ti-arrows-exchange" style="font-size:32px;display:block;margin-bottom:8px;opacity:.3"></i>${qq ? 'ไม่พบรายการที่ค้นหา' : (bbTab === 'history' ? 'ยังไม่มีประวัติ (ใบที่คืนครบแล้วจะมาอยู่ที่นี่)' : 'ไม่มีใบยืมที่ค้างอยู่')}</div>`;
 
   const banner = bbSchemaOk ? '' : `<div style="margin-bottom:12px;padding:10px 14px;border:1px solid var(--red);border-radius:8px;background:#fde8e8;font-size:12px;color:#7a2020">
       ฐานข้อมูลยังไม่ได้อัปเดต กรุณารัน booth_borrow_migration.sql ใน Supabase ก่อน ปุ่มเบิก/นับจริงจึงจะทำงานถูกต้อง</div>`;
@@ -6366,6 +6436,11 @@ function bbRender() {
     </div>
     ${banner}
     <div id="bb-new-form"></div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      <button class="btn btn-sm ${bbTab === 'open' ? 'btn-primary' : ''}" onclick="bbSetTab('open')">กำลังใช้งาน (${nOpen})</button>
+      <button class="btn btn-sm ${bbTab === 'history' ? 'btn-primary' : ''}" onclick="bbSetTab('history')"><i class="ti ti-history"></i> ประวัติ (${nHist})</button>
+      <input class="fi" id="bb-q" placeholder="ค้นหาชื่องาน / ผู้ขอเบิก…" value="${bbEsc(bbQ)}" onchange="bbSetQ(this.value)" style="flex:1;min-width:160px;max-width:300px;margin-left:auto">
+    </div>
     ${cards}`;
 
   if (bbShowForm) bbRenderNewForm();
