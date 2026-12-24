@@ -196,18 +196,27 @@ function installTrigger() {
 
 
 /* ═══════════════════════════════════════════════════════════════
- * รายงานยอดคงเหลือสินค้าสำเร็จรูป (ทุกรายการ) → PDF → LINE
+ * รายงานยอดคงเหลือ (สินค้าสำเร็จรูป, บรรจุภัณฑ์ภายใน, ...) → PDF → LINE
  * ต้องรัน sql/factory_stock_report_api.sql ใน Supabase Factory ก่อน (ใช้ PROD_KEY ตัวเดิม)
- * Script properties เพิ่มเติม (ไม่บังคับ): STOCK_FOLDER_ID = โฟลเดอร์ Drive ที่เก็บ PDF รายงานนี้
+ * Script properties เพิ่มเติม (ไม่บังคับ): STOCK_FOLDER_ID = โฟลเดอร์ Drive ที่เก็บ PDF รายงานคงเหลือ
+ *
+ * เพิ่มรายงานคลังอื่น: เพิ่มบรรทัดใน STOCK_REPORTS ด้านล่าง
+ *   pg: finish=สินค้าสำเร็จรูป, pack=บรรจุภัณฑ์ภายใน, packaging=บรรจุภัณฑ์ภายนอก, equip=อุปกรณ์
  * ═══════════════════════════════════════════════════════════════ */
 
-function fetchStock_() {
+const STOCK_REPORTS = [
+  { pg: 'finish', title: 'ยอดคงเหลือสินค้าสำเร็จรูป' },
+  { pg: 'pack',   title: 'ยอดคงเหลือบรรจุภัณฑ์ภายใน' },
+  // { pg: 'packaging', title: 'ยอดคงเหลือบรรจุภัณฑ์ภายนอก' },
+];
+
+function fetchStock_(pg) {
   const key = props_().getProperty('PROD_KEY');
   if (!key) throw new Error('ยังไม่ได้ตั้ง Script property: PROD_KEY');
-  const res = UrlFetchApp.fetch(CONFIG.SUPABASE_URL + '/rest/v1/rpc/get_finished_stock', {
+  const res = UrlFetchApp.fetch(CONFIG.SUPABASE_URL + '/rest/v1/rpc/get_stock_report', {
     method: 'post', contentType: 'application/json',
     headers: { apikey: CONFIG.SUPABASE_KEY },
-    payload: JSON.stringify({ p_key: key }),
+    payload: JSON.stringify({ p_key: key, p_pg: pg }),
     muteHttpExceptions: true,
   });
   if (res.getResponseCode() !== 200) {
@@ -216,15 +225,15 @@ function fetchStock_() {
   return JSON.parse(res.getContentText());
 }
 
-function buildStockSheet_(rows, dateStr) {
-  const ss = SpreadsheetApp.create('ยอดคงเหลือสินค้าสำเร็จรูป ' + dateStr);
+function buildStockSheet_(rows, dateStr, title) {
+  const ss = SpreadsheetApp.create(title + ' ' + dateStr);
   const sh = ss.getSheets()[0];
   sh.setName('คงเหลือ');
   const N = 3;
   const out = [], kinds = [];
   const push = (arr, kind) => { out.push(arr.concat(Array(N - arr.length).fill(''))); kinds.push(kind); };
 
-  push(['ยอดคงเหลือสินค้าสำเร็จรูป ' + longDate_()], 'title');
+  push([title + ' ' + longDate_()], 'title');
   push([], 'blank');
   push(['#', 'รายการ', 'คงเหลือ'], 'head');
   let lastSub = null, n = 0;
@@ -264,42 +273,73 @@ function buildStockSheet_(rows, dateStr) {
   return ss;
 }
 
-function sendStockReport() {
-  const p = props_();
-  const dateStr = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'dd/MM/yyyy');
-  const fileName = 'ยอดคงเหลือสินค้าสำเร็จรูป ' + Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd');
-  const to = (p.getProperty('RECIPIENTS') || '').trim();
-  const useLine = !!(p.getProperty('LINE_TOKEN') && p.getProperty('LINE_TO'));
-  if (!to && !useLine) throw new Error('ต้องตั้ง LINE_TOKEN + LINE_TO หรือ RECIPIENTS อย่างใดอย่างหนึ่ง');
-
-  const rows = fetchStock_();
-  if (!rows.length) return;
-
-  const ss = buildStockSheet_(rows, dateStr);
+/** สร้าง PDF จากชีตชั่วคราว → เก็บใน Drive → คืน {pdf, link} (แล้วลบชีตชั่วคราว) */
+function savePdf_(ss, fileName, folder) {
   try {
     const pdf = exportPdf_(ss, fileName);
-    const file = getFolder_('ยอดคงเหลือสินค้าสำเร็จรูป', 'STOCK_FOLDER_ID').createFile(pdf);
+    const file = folder.createFile(pdf);
     file.setSharing(CONFIG.SHARE_LINK_PUBLIC ? DriveApp.Access.ANYONE_WITH_LINK : DriveApp.Access.PRIVATE, DriveApp.Permission.VIEW);
-    const link = file.getUrl();
-    if (useLine) sendLine_('ยอดคงเหลือสินค้าสำเร็จรูป วันที่ ' + dateStr + '\n' + link);
-    if (to) {
-      GmailApp.sendEmail(to, 'ยอดคงเหลือสินค้าสำเร็จรูป ' + dateStr,
-        'ยอดคงเหลือสินค้าสำเร็จรูปประจำวันที่ ' + dateStr + ' (' + rows.length + ' รายการ)\n' + link + '\n\n(ส่งอัตโนมัติจากระบบคลัง Sawanbondin)',
-        { attachments: [pdf], name: CONFIG.SENDER_NAME });
-    }
+    return { pdf: pdf, link: file.getUrl() };
   } finally {
     DriveApp.getFileById(ss.getId()).setTrashed(true);
   }
 }
 
-/** ทดสอบส่งรายงานคงเหลือทันที */
-function testStockRun() { sendStockReport(); }
+/** ทำรายงานคงเหลือ 1 ฉบับ (ตามรายการใน STOCK_REPORTS) */
+function makeStockReport_(rep, dateStr, fileDate) {
+  const rows = fetchStock_(rep.pg);
+  if (!rows.length) return null;
+  const ss = buildStockSheet_(rows, dateStr, rep.title);
+  const r = savePdf_(ss, rep.title + ' ' + fileDate, getFolder_('ยอดคงเหลือ', 'STOCK_FOLDER_ID'));
+  return { title: rep.title, pdf: r.pdf, link: r.link, count: rows.length };
+}
 
-/** ตั้งเวลาส่งทุกวัน ~08:40 (รันครั้งเดียว) เปลี่ยนชั่วโมง/นาทีได้ตามต้องการ */
-function installStockTrigger() {
+/** ทำรายการแจ้งผลิต (ถ้ามีรายการ) */
+function makeProductionReport_(dateStr, fileDate) {
+  const rows = fetchList_();
+  if (!rows.length) return null;
+  const ss = buildSheet_(rows, dateStr);
+  const r = savePdf_(ss, 'รายการแจ้งผลิต ' + fileDate, getFolder_());
+  return { title: 'รายการแจ้งผลิต', pdf: r.pdf, link: r.link, count: rows.length };
+}
+
+/**
+ * ส่งทุกรายงานรวมในข้อความ LINE "ข้อความเดียว" (นับโควตา LINE แค่ 1 ข้อความต่อวัน)
+ * = รายการแจ้งผลิต (ถ้ามี) + รายงานคงเหลือทุกฉบับใน STOCK_REPORTS
+ */
+function sendAllReports() {
+  const p = props_();
+  const dateStr = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'dd/MM/yyyy');
+  const fileDate = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  const to = (p.getProperty('RECIPIENTS') || '').trim();
+  const useLine = !!(p.getProperty('LINE_TOKEN') && p.getProperty('LINE_TO'));
+  if (!to && !useLine) throw new Error('ต้องตั้ง LINE_TOKEN + LINE_TO หรือ RECIPIENTS อย่างใดอย่างหนึ่ง');
+
+  const reports = [];
+  const prod = makeProductionReport_(dateStr, fileDate);
+  if (prod) reports.push(prod);
+  STOCK_REPORTS.forEach(rep => { const r = makeStockReport_(rep, dateStr, fileDate); if (r) reports.push(r); });
+  if (!reports.length) return;
+
+  if (useLine) {
+    const text = 'รายงานประจำวันที่ ' + dateStr + '\n' + reports.map(r => '\n' + r.title + '\n' + r.link).join('\n');
+    sendLine_(text);
+  }
+  if (to) {
+    GmailApp.sendEmail(to, 'รายงานประจำวันที่ ' + dateStr,
+      'รายงานประจำวันที่ ' + dateStr + '\n' + reports.map(r => '• ' + r.title + ': ' + r.link).join('\n') + '\n\n(ส่งอัตโนมัติจากระบบคลัง Sawanbondin)',
+      { attachments: reports.map(r => r.pdf), name: CONFIG.SENDER_NAME });
+  }
+}
+
+/** ทดสอบส่งทุกรายงานทันที */
+function testAllRun() { sendAllReports(); }
+
+/** ตั้งเวลาส่งทุกวัน ~08:30 แบบรวมข้อความเดียว (รันครั้งเดียว) — ลบตัวตั้งเวลาเก่าของรายงานเดี่ยวออกให้ด้วย */
+function installAllTrigger() {
   ScriptApp.getProjectTriggers()
-    .filter(t => t.getHandlerFunction() === 'sendStockReport')
+    .filter(t => ['sendProductionReport', 'sendStockReport', 'sendAllReports'].indexOf(t.getHandlerFunction()) >= 0)
     .forEach(t => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('sendStockReport')
-    .timeBased().everyDays(1).atHour(8).nearMinute(40).inTimezone(CONFIG.TIMEZONE).create();
+  ScriptApp.newTrigger('sendAllReports')
+    .timeBased().everyDays(1).atHour(8).nearMinute(30).inTimezone(CONFIG.TIMEZONE).create();
 }
