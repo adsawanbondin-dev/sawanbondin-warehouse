@@ -6464,20 +6464,31 @@ function bbToggleCustom() {
   const pop = document.getElementById('bb-item-pop');
   if (pop) pop.style.display = 'none';
   bbPicked = null;
-  if (inp) { inp.value = ''; inp.placeholder = on ? 'พิมพ์ชื่อรายการ เช่น โต๊ะพับ, ป้ายไวนิล…' : 'พิมพ์ชื่อหรือรหัสสินค้า…'; inp.focus(); }
+  if (inp) { if (!on) inp.value = ''; inp.placeholder = on ? 'พิมพ์ชื่อรายการ เช่น โต๊ะพับ, ป้ายไวนิล…' : 'พิมพ์ชื่อหรือรหัสสินค้า…'; inp.focus(); }
+}
+
+function bbUseCustom() {
+  const c = document.getElementById('bb-item-custom');
+  if (c) c.checked = true;
+  document.getElementById('bb-item-pop').style.display = 'none';
+  bbPicked = null;
+  document.getElementById('bb-item-qty')?.focus();
 }
 
 function bbItemSearch() {
   const inp = document.getElementById('bb-item-q');
   const pop = document.getElementById('bb-item-pop');
   if (!inp || !pop) return;
-  if (document.getElementById('bb-item-custom')?.checked) { pop.style.display = 'none'; return; }
+  const cc = document.getElementById('bb-item-custom'); if (cc) cc.checked = false;
   bbPicked = null; // พิมพ์ใหม่ = ต้องเลือกจาก popup อีกครั้ง
   const q = inp.value.trim().toLowerCase();
   const hits = bbPickList.filter(m => !q || (m.name||'').toLowerCase().includes(q) || (m.code||'').toLowerCase().includes(q)).slice(0, 40);
   pop.innerHTML = hits.length
     ? hits.map(m => `<div onmousedown="event.preventDefault();bbItemPick('${bbEsc(m.code)}')" style="padding:8px 10px;font-size:12px;cursor:pointer;border-bottom:0.5px solid var(--line)">${bbEsc(m.name)}<span style="color:var(--ink4);font-size:10px;margin-left:6px">${bbEsc(m.code)}</span></div>`).join('')
-    : '<div style="padding:10px;font-size:12px;color:var(--ink4)">ไม่พบรายการ</div>';
+    : '<div style="padding:10px;font-size:12px;color:var(--ink4)">ไม่พบรายการในคลัง</div>';
+  if (inp.value.trim()) {
+    pop.innerHTML += `<div onmousedown="event.preventDefault();bbUseCustom()" style="padding:8px 10px;font-size:12px;cursor:pointer;color:#013c58;font-weight:500;background:var(--s2)">➕ ใช้ "${bbEsc(inp.value.trim())}" เป็นรายการนอกคลัง</div>`;
+  }
   pop.style.display = 'block';
 }
 
@@ -6492,7 +6503,8 @@ function bbItemPick(code) {
 
 async function bbAddItem(borrowId, section) {
   const qty  = parseFloat(document.getElementById('bb-item-qty')?.value) || 1;
-  const custom = !!document.getElementById('bb-item-custom')?.checked;
+  const typed = (document.getElementById('bb-item-q')?.value || '').trim();
+  const custom = !!document.getElementById('bb-item-custom')?.checked || (!bbPicked && !!typed);
   const code = custom ? BB_CUSTOM : bbPicked?.code;
   const name = custom ? (document.getElementById('bb-item-q')?.value || '').trim() : (bbPicked?.name || '');
   if (custom && !name) { showToast('กรุณาพิมพ์ชื่อรายการ','err'); return; }
