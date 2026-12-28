@@ -1319,10 +1319,18 @@ async function deleteTx(id, pg) {
   // รอ trigger ทำงาน แล้ว reload lot และ sync items.stock
   await new Promise(r => setTimeout(r, 300));
   if (r.code) {
-    const { data: lots } = await sb.from('lots').select('stock').eq('item_code', r.code);
-    const total = (lots||[]).reduce((s,l)=>s+(l.stock||0),0);
-    await sb.from('items').update({ stock: total, updated_at: new Date().toISOString() }).eq('code', r.code);
     const mi = masterDB.find(m => m.code === r.code);
+    let total;
+    if (mi && !itemHasLot(mi)) {
+      // สินค้าที่ไม่ใช้ lot: ย้อนผลรายการที่ลบกับยอดรวมโดยตรง (ไม่เอายอด lot มาทับ)
+      const sign = { withdraw: 1, receive: -1, return_good: -1 }[r.type];
+      const { data: cur } = await sb.from('items').select('stock').eq('code', r.code).single();
+      total = (parseFloat(cur?.stock) || 0) + (sign ? sign * (parseFloat(r.qty) || 0) : 0);
+    } else {
+      const { data: lots } = await sb.from('lots').select('stock').eq('item_code', r.code);
+      total = (lots||[]).reduce((s,l)=>s+(l.stock||0),0);
+    }
+    await sb.from('items').update({ stock: total, updated_at: new Date().toISOString() }).eq('code', r.code);
     if (mi) mi.stock = total;
     if (r.lotId && lotDB[r.code]) {
       await dbLoadLotsForItem(r.code);
@@ -2051,7 +2059,7 @@ async function _submitTransformCore(pg) {
   await dbLoadLotsForItem(code);
   const totalLotStock = (lotDB[code]||[]).reduce((s,l)=>s+l.stock,0);
   const m = masterDB.find(x=>x.code===code);
-  if (m && m.stock !== totalLotStock) {
+  if (m && itemHasLot(m) && m.stock !== totalLotStock) {   // สินค้าที่ไม่ใช้ lot ห้ามเอายอด lot มาทับ
     await sb.from('items').update({ stock: totalLotStock, updated_at: new Date().toISOString() }).eq('code', code);
     m.stock = totalLotStock;
   }
@@ -2208,7 +2216,7 @@ async function selTransformItem(pg, item, code) {
   await dbLoadLotsForItem(code);
   const totalLotStock = (lotDB[code]||[]).reduce((s,l)=>s+l.stock,0);
   const m = masterDB.find(x=>x.code===code);
-  if (m && m.stock !== totalLotStock) {
+  if (m && itemHasLot(m) && m.stock !== totalLotStock) {   // สินค้าที่ไม่ใช้ lot ห้ามเอายอด lot มาทับ
     await sb.from('items').update({ stock: totalLotStock, updated_at: new Date().toISOString() }).eq('code', code);
     m.stock = totalLotStock;
   }
