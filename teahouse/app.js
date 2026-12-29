@@ -5913,6 +5913,17 @@ const bbSecStatus = (b, sec) => b[sec + '_status'] || 'legacy';
 
 /* จัดกลุ่มรายการตามหมวดหมู่ (subcat ของ master) — เรียงหมวดตามชื่อ, ในหมวดเรียงตาม seq */
 const BB_CUSTOM = '__custom__';
+let bbLogOpen = new Set();   // id รายการที่กางดู "เพิ่มเมื่อไหร่บ้าง"
+function bbToggleLog(id) { if (bbLogOpen.has(id)) bbLogOpen.delete(id); else bbLogOpen.add(id); bbKeepScroll(bbRender); }
+function bbLogHTML(i) {
+  const log = Array.isArray(i.qty_log) ? i.qty_log : [];
+  if (log.length < 2) return '';
+  const open = bbLogOpen.has(i.id);
+  const fmt = a => { if (!a) return '—'; const d = new Date(a); return isNaN(d) ? '—' : d.toLocaleString('th-TH',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}); };
+  const lines = open ? log.map((e, n) => `<div style="padding-left:10px">ครั้งที่ ${n + 1} · ${fmt(e.at)} · +${e.qty}</div>`).join('') : '';
+  return `<div style="padding:0 12px 6px;font-size:10px;color:var(--ink4)">
+    <span onclick="bbToggleLog(${i.id})" style="cursor:pointer;color:#013c58">${open ? '▾' : '▸'} เพิ่ม ${log.length} ครั้ง (รวม ${i.qty_borrowed ?? 0})</span>${lines}</div>`;
+}
 let bbSkip = new Set();   // id รายการที่ติ๊กออก (รอของ) — ไม่เบิกในรอบนี้
 const bbPending = i => (i.qty_borrowed || 0) > (i.qty_out_applied || 0);
 function bbToggleSkip(id, on) { if (on) bbSkip.delete(id); else bbSkip.add(id); bbKeepScroll(bbRender); }
@@ -6254,7 +6265,7 @@ function bbSectionHTML(b, sec) {
       ${(!locked && !out)
         ? `<button onclick="bbDeleteItem(${i.id})" style="background:none;border:none;cursor:pointer;color:var(--ink4);font-size:13px">✕</button>`
         : '<span></span>'}
-    </div>${lotRow}</div>`;
+    </div>${bbLogHTML(i)}${lotRow}</div>`;
   };
   const rows = bbGroupByCat(items).map(g => catHead(g.cat, g.items.length) + g.items.map(rowHTML).join('')).join('')
     || '<div style="padding:12px;text-align:center;font-size:11px;color:var(--ink4)">ยังไม่มีรายการ</div>';
@@ -6597,10 +6608,24 @@ async function bbAddItem(borrowId, section) {
   const name = custom ? (document.getElementById('bb-item-q')?.value || '').trim() : (bbPicked?.name || '');
   if (custom && !name) { showToast('กรุณาพิมพ์ชื่อรายการ','err'); return; }
   if (!custom && (!name || !code)) { showToast('กรุณาพิมพ์ค้นหาแล้วเลือกรายการจากรายการที่ขึ้น','err'); return; }
-  const { error } = await sb.from('booth_borrow_items').insert({
-    borrow_id: borrowId, section, item_code: code,
-    item_name: name, qty_borrowed: qty, qty_returned: null
-  });
+  // ถ้ามีรายการเดียวกันในใบนี้แล้ว → รวมจำนวนเข้าแถวเดิม (เก็บวันที่เพิ่มแต่ละครั้งไว้ใน qty_log)
+  const b = bbBorrows.find(x => x.id === borrowId);
+  const exist = bbItems(b, section).find(x => custom
+    ? (bbIsCustom(x) && String(x.item_name).trim().toLowerCase() === name.toLowerCase())
+    : x.item_code === code);
+  const now = new Date().toISOString();
+  let error;
+  if (exist) {
+    const log = (Array.isArray(exist.qty_log) && exist.qty_log.length ? exist.qty_log
+                : [{ at: exist.created_at || null, qty: exist.qty_borrowed || 0 }]).concat([{ at: now, qty: qty }]);
+    const total = (exist.qty_borrowed || 0) + qty;
+    ({ error } = await sb.from('booth_borrow_items').update({ qty_borrowed: total, qty_log: log }).eq('id', exist.id));
+    if (error) ({ error } = await sb.from('booth_borrow_items').update({ qty_borrowed: total }).eq('id', exist.id));   // กรณียังไม่ได้รัน SQL เพิ่มคอลัมน์ qty_log
+  } else {
+    const row = { borrow_id: borrowId, section, item_code: code, item_name: name, qty_borrowed: qty, qty_returned: null };
+    ({ error } = await sb.from('booth_borrow_items').insert({ ...row, qty_log: [{ at: now, qty: qty }] }));
+    if (error) ({ error } = await sb.from('booth_borrow_items').insert(row));
+  }
   if (error) { showToast('เพิ่มไม่สำเร็จ: ' + error.message,'err'); return; }
   document.getElementById('bb-add-modal')?.remove();
   await bbLoadBorrows();
