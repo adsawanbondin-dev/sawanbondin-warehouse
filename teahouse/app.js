@@ -6215,7 +6215,7 @@ function bbSectionHTML(b, sec) {
   const sc     = BB_STATUS[st] || BB_STATUS.legacy;
   const locked = (st === 'legacy' || st === 'returned' || st === 'diff');
   const canAdd = (st === 'draft' || st === 'active' || st === 'partial');
-  const grid   = 'grid-template-columns:1fr 54px 54px 58px 54px 24px';
+  const grid   = 'grid-template-columns:1fr 58px 58px 54px 24px';
   const inp    = 'padding:3px 6px;border:0.5px solid var(--line);border-radius:5px;font-size:11px;text-align:right;width:100%;';
 
   const catHead = (cat, n) => `<div style="padding:5px 12px;background:var(--s2);border-bottom:0.5px solid var(--line);font-size:10px;font-weight:600;color:var(--ink3)">${bbEsc(cat)} <span style="font-weight:400;color:var(--ink4)">(${n})</span></div>`;
@@ -6223,8 +6223,8 @@ function bbSectionHTML(b, sec) {
     const out        = (i.qty_out_applied || 0) > 0;
     const editBorrow = !locked && !out;
     const editReturn = !locked && out;
-    const counted    = i.qty_counted;
-    const diff       = (counted === null || counted === undefined) ? null : ((i.qty_borrowed || 0) - counted);
+    const retQ       = i.qty_returned;
+    const diff       = (retQ === null || retQ === undefined) ? null : ((i.qty_borrowed || 0) - retQ);
     const diffTxt    = diff === null ? '—' : diff;
     const diffColor  = diff === null ? 'var(--ink4)' : (diff > 0 ? 'var(--red)' : '#2d4a0f');
     let lotRow = '';
@@ -6258,9 +6258,6 @@ function bbSectionHTML(b, sec) {
       <input type="number" min="0" value="${i.qty_returned ?? ''}" placeholder="—" ${editReturn ? '' : 'readonly'}
         style="${inp}background:${editReturn ? 'var(--surface)' : 'var(--s2)'}"
         onchange="bbUpdateItem(${i.id},'qty_returned',this.value)">
-      <input type="number" min="0" value="${counted ?? ''}" placeholder="—" ${editReturn ? '' : 'readonly'}
-        style="${inp}border-color:#4a6b1a;background:${editReturn ? '#f0f5ec' : 'var(--s2)'}"
-        onchange="bbUpdateItem(${i.id},'qty_counted',this.value)">
       <div style="text-align:right;font-size:12px;font-weight:600;color:${diffColor}">${diffTxt}</div>
       ${(!locked && !out)
         ? `<button onclick="bbDeleteItem(${i.id})" style="background:none;border:none;cursor:pointer;color:var(--ink4);font-size:13px">✕</button>`
@@ -6284,7 +6281,7 @@ function bbSectionHTML(b, sec) {
   if (st === 'draft') {
     actionBtn = borrowBtn;
   } else if (st === 'active' || st === 'partial') {
-    actionBtn = `<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">${borrowBtn}<button class="btn btn-sm btn-primary" onclick="bbConfirmReturn(${b.id},'${sec}')" style="font-size:11px">ยืนยันนับจริง → บวก${cfg.target}</button></div>`;
+    actionBtn = `<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">${borrowBtn}<button class="btn btn-sm btn-primary" onclick="bbConfirmReturn(${b.id},'${sec}')" style="font-size:11px">ยืนยันคืน → บวก${cfg.target}</button></div>`;
   }
 
   return `<div style="border:0.5px solid var(--line);border-radius:8px;overflow:hidden">
@@ -6300,9 +6297,9 @@ function bbSectionHTML(b, sec) {
         <span style="font-size:9px;padding:2px 8px;border-radius:10px;background:${sc.bg};color:${sc.color};border:0.5px solid ${sc.color}">${sc.label}</span>
       </div>
     </div>
-    <div style="overflow-x:auto"><div style="min-width:430px">
+    <div style="overflow-x:auto"><div style="min-width:380px">
     <div style="display:grid;${grid};padding:5px 12px;font-size:10px;color:var(--ink4);border-bottom:0.5px solid var(--line)">
-      <span>รายการ</span><span style="text-align:right">เบิก</span><span style="text-align:right">คืน</span><span style="text-align:right;color:var(--ink2)">นับจริง</span><span style="text-align:right">ส่วนต่าง</span><span></span>
+      <span>รายการ</span><span style="text-align:right">เบิก</span><span style="text-align:right">คืน</span><span style="text-align:right">ส่วนต่าง</span><span></span>
     </div>
     ${rows}
     </div></div>
@@ -6647,10 +6644,13 @@ async function bbUpdateItem(itemId, field, value) {
     if ((item.qty_out_applied || 0) > 0) { showToast('เบิกไปแล้ว แก้จำนวนเบิกไม่ได้','err'); return redraw(); }
     if (num === null) return redraw();
   }
-  if (field === 'qty_counted') {
-    if (num !== null && num > (item.qty_borrowed || 0)) { showToast('นับจริงมากกว่าที่เบิกไม่ได้','err'); return redraw(); }
-    if (num !== null && num < (item.qty_in_applied || 0)) { showToast('บวกสต็อกกลับไปแล้ว ลดยอดนับจริงไม่ได้','err'); return redraw(); }
-    if (num === null && (item.qty_in_applied || 0) > 0) { showToast('บวกสต็อกกลับไปแล้ว ล้างยอดนับจริงไม่ได้','err'); return redraw(); }
+  if (field === 'qty_returned') {
+    if (num !== null && num > (item.qty_borrowed || 0)) { showToast('คืนมากกว่าที่เบิกไม่ได้','err'); return redraw(); }
+    if (num !== null && num < (item.qty_in_applied || 0)) { showToast('บวกสต็อกกลับไปแล้ว ลดยอดคืนไม่ได้','err'); return redraw(); }
+    if (num === null && (item.qty_in_applied || 0) > 0) { showToast('บวกสต็อกกลับไปแล้ว ล้างยอดคืนไม่ได้','err'); return redraw(); }
+    // ช่อง "คืน" ช่องเดียว: ใช้เป็นยอดที่บวกสต็อกกลับด้วย
+    if (await bbPersistItem(item, { qty_returned: num, qty_counted: num })) redraw();
+    return;
   }
   if (await bbPersistItem(item, { [field]: num })) redraw();
 }
@@ -6877,7 +6877,7 @@ async function bbConfirmReturn(borrowId, section) {
 
   const all   = bbItems(b, section).filter(i => (i.qty_out_applied || 0) > 0);
   const items = all.filter(i => i.qty_counted !== null && i.qty_counted !== undefined && i.qty_counted > (i.qty_in_applied || 0));
-  if (!items.length) { showToast('กรุณากรอกยอด "นับจริง" ก่อน','err'); return; }
+  if (!items.length) { showToast('กรุณากรอกยอด "คืน" ก่อน','err'); return; }
   const cfg = BB_SECTIONS[section];
   const notCounted = all.filter(i => i.qty_counted === null || i.qty_counted === undefined).length;
   const plan = [];
@@ -6915,7 +6915,7 @@ async function bbConfirmReturn(borrowId, section) {
   }
 
   const warn = notCounted ? `\n\n(ยังไม่ได้นับ ${notCounted} รายการ จะค้างสถานะ "นับคืนบางส่วน")` : '';
-  if (!confirm(`นับจริง${cfg.label} (ผู้นับ: ${by})\nบวกกลับ${cfg.target}:\n${lines.join('\n')}${warn}\n\nยืนยัน?`)) return;
+  if (!confirm(`คืน${cfg.label} (ผู้รับคืน: ${by})\nบวกกลับ${cfg.target}:\n${lines.join('\n')}${warn}\n\nยืนยัน?`)) return;
 
   if (section === 'store') {
     for (const p of plan) {
